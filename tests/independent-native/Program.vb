@@ -19,9 +19,84 @@ Namespace NativeSmoke
             End Using
         End Function
 
+        Private Sub RequireRejected(action As Action, label As String)
+            Dim rejected As Boolean = False
+            Try
+                action()
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException
+                rejected = True
+            End Try
+            Require(rejected, label)
+        End Sub
+
+        Private Sub TestSplit(image As String, swm As String)
+            Dim parts As String()
+            Using archive As New WimReadArchive(swm)
+                parts = archive.Paths.ToArray()
+                Require(archive.ImageCount = 2 AndAlso parts.Length >= 2, "validated multi-part SWM set")
+                For Each partPath In parts
+                    Dim candidate = partPath
+                    RequireRejected(Sub()
+                                        Using probe As New FileStream(candidate, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)
+                                        End Using
+                                    End Sub, "SWM part write lock: " & Path.GetFileName(candidate))
+                Next
+            End Using
+            Dim before = parts.Select(Function(p) Digest(p)).ToArray()
+            Require(WimLibBridge.ReadInventory(swm).Count = 2, "SWM two-index inventory")
+            Using session As New WimDirectorySession(swm, 1)
+                Dim root = session.ListAsync("\", CancellationToken.None).GetAwaiter().GetResult()
+                Require(root.Entries.Any(Function(e) e.Name = "payload-1.bin"), "SWM directory session")
+                Dim nested = session.ListAsync("\nested", CancellationToken.None).GetAwaiter().GetResult()
+                Require(nested.Entries.Count = 1 AndAlso nested.Entries(0).Name = "child.txt", "SWM nested navigation")
+                For Each partPath In parts
+                    Dim candidate = partPath
+                    RequireRejected(Sub()
+                                        Using probe As New FileStream(candidate, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)
+                                        End Using
+                                    End Sub, "SWM browser retains part lock: " & Path.GetFileName(candidate))
+                Next
+            End Using
+            Dim original = WimLibBridge.ListDirectory(image, 1, "\").Entries
+            Dim split = WimLibBridge.ListDirectory(swm, 1, "\").Entries
+            Dim requests = split.Where(Function(e) e.Name.StartsWith("payload-", StringComparison.Ordinal)).Select(Function(e) New WimHashRequest(1, e)).ToArray()
+            Require(requests.Length = 3, "all SWM payload resources enumerated")
+            Dim hashes = WimFileHash.ComputeBatchAsync(swm, requests, CancellationToken.None).GetAwaiter().GetResult()
+            For i As Integer = 0 To requests.Length - 1
+                Dim entry = requests(i).Entry
+                Dim matching = original.Single(Function(e) e.FullPath = entry.FullPath)
+                Require(hashes(i) = WimFileHash.ComputeAsync(image, 1, matching, CancellationToken.None).GetAwaiter().GetResult(), "SWM payload matches original: " & entry.Name)
+            Next
+            Dim comparison = WimLibBridge.CompareTrees(swm, 1, 2, True, CancellationToken.None)
+            Dim selection = comparison.Rows.Where(Function(row) row.Path.EndsWith("\data.txt", StringComparison.Ordinal) OrElse row.Path.EndsWith("\same.txt", StringComparison.Ordinal)).ToArray()
+            Dim batch = WimBatchHash.CompareAsync(swm, 1, 2, selection, True, Nothing, CancellationToken.None).GetAwaiter().GetResult()
+            Require(batch.ResourcesRead = 3 AndAlso batch.CacheHits = 1 AndAlso batch.WorkerRequests = 1 AndAlso Not batch.UsedFallback, "SWM comparison and single-worker hashing")
+            Require(WimLibBridge.VerifyIntegrity(swm, CancellationToken.None) = 2, "complete SWM integrity verification")
+            Require(parts.Select(Function(p) Digest(p)).SequenceEqual(before), "all SWM parts unchanged")
+            RequireRejected(Sub() WimLibBridge.ReadInventory(parts(1)), "non-first SWM selection rejected")
+            Dim second = parts(1)
+            Dim backup = second & ".held"
+            File.Move(second, backup)
+            Try
+                RequireRejected(Sub() WimLibBridge.ReadInventory(swm), "missing SWM part rejected")
+                File.Copy(backup, second)
+                Using stream As New FileStream(second, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                    stream.Position = 24
+                    Dim old = stream.ReadByte()
+                    stream.Position = 24
+                    stream.WriteByte(CByte(old Xor 1))
+                End Using
+                RequireRejected(Sub() WimLibBridge.ReadInventory(swm), "foreign SWM GUID rejected")
+            Finally
+                If File.Exists(second) Then File.Delete(second)
+                File.Move(backup, second)
+            End Try
+            Require(parts.Select(Function(p) Digest(p)).SequenceEqual(before), "SWM fixture restored after negative tests")
+        End Sub
+
         Sub Main(args As String())
             If WimNativeStreamWorker.TryRun(args) Then Return
-            If args.Length <> 2 Then Throw New ArgumentException("Expected fixture and corrupt copy.")
+            If args.Length <> 3 Then Throw New ArgumentException("Expected WIM, corrupt copy and first SWM part.")
             Dim image = args(0)
             Dim before = Digest(image)
             Dim inventory = WimLibBridge.ReadInventory(image)
@@ -97,6 +172,7 @@ Namespace NativeSmoke
             Require(batch.Rows.Any(Function(row) row.Path.EndsWith("\same.txt", StringComparison.Ordinal) AndAlso row.Result = "SHA-256 matches"), "batch matching bytes")
             Require(WimLibBridge.VerifyIntegrity(image, CancellationToken.None) = 2, "native full verification")
             Require(before = Digest(image), "source remains unchanged")
+            TestSplit(image, args(2))
             Dim rejected As Boolean = False
             Try
                 WimLibBridge.VerifyIntegrity(args(1), CancellationToken.None)
