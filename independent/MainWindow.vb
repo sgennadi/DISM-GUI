@@ -40,7 +40,7 @@ Namespace IndependentDismGui
             controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             controls.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 110))
-            engine.Items.AddRange(New Object() {"Auto", "DISM", "wimlib (preview)"})
+            engine.Items.AddRange(New Object() {"Auto", "DISM API", "DISM.exe", "wimlib"})
             engine.SelectedIndex = 0
             controls.Controls.Add(imagePath, 0, 0)
             controls.Controls.Add(browseButton, 1, 0)
@@ -132,7 +132,8 @@ Namespace IndependentDismGui
             inspectButton.Enabled = False
             status.Text = "Inspecting mounted images..."
             Try
-                output.Text = Await Task.Run(Function() RunDism("/Get-MountedWimInfo"))
+                Dim mode = CStr(engine.SelectedItem)
+                output.Text = Await Task.Run(Function() ReadMountedInventory(mode))
                 status.Text = "Mounted-image inventory finished."
             Catch ex As Exception
                 output.Text = ex.ToString()
@@ -263,26 +264,48 @@ Namespace IndependentDismGui
             Return report.ToString()
         End Function
 
+        Private Shared Function ReadMountedInventory(mode As String) As String
+            If mode = "DISM.exe" Then Return "Engine: DISM.exe" & Environment.NewLine & RunDism("/Get-MountedWimInfo")
+            Try
+                Return "Engine: Microsoft DISM API" & Environment.NewLine & DismNativeInventory.ReadMounts()
+            Catch ex As Exception When mode <> "DISM API" AndAlso IsInventoryFailure(ex)
+                Return "Engine: DISM.exe (read-only fallback)" & Environment.NewLine & "DISM API unavailable: " & ex.Message & Environment.NewLine & RunDism("/Get-MountedWimInfo")
+            End Try
+        End Function
+
+        Private Shared Function IsInventoryFailure(ex As Exception) As Boolean
+            Return TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException OrElse TypeOf ex Is TimeoutException OrElse TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is System.ComponentModel.Win32Exception
+        End Function
+
+        Private Shared Function ReadMicrosoftImage(image As String, allowFallback As Boolean) As String
+            Try
+                Return "Engine: Microsoft DISM API" & Environment.NewLine & DismNativeInventory.ReadImage(image)
+            Catch ex As Exception When allowFallback AndAlso IsInventoryFailure(ex)
+                Return "Engine: DISM.exe (read-only fallback)" & Environment.NewLine & "DISM API unavailable: " & ex.Message & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
+            End Try
+        End Function
+
         Private Shared Function InspectWithEngine(image As String, mode As String) As String
             If String.Equals(Path.GetExtension(image), ".swm", StringComparison.OrdinalIgnoreCase) Then
-                If mode = "DISM" Then Throw New NotSupportedException("Select Auto or wimlib for split SWM inspection.")
-                ' Never substitute first-part DISM metadata for validated multipart inspection.
+                If mode = "DISM API" OrElse mode = "DISM.exe" Then Throw New NotSupportedException("Select Auto or wimlib for split SWM inspection.")
                 Return "Engine: wimlib (complete SWM set)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
             End If
-            ' Native preview reads per-index XML metadata; DISM remains the complementary inventory.
-            ' Auto keeps the existing DISM inventory until native runtime parity is validated.
-            If mode = "wimlib (preview)" Then
-                Return "Engine: wimlib (image XML metadata)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
-            End If
-            If mode = "Auto" Then
-                Try
-                    Dim native = WimLibBridge.ReadMetadata(image)
-                    Return "Engine: wimlib + DISM (complete inventory)" & Environment.NewLine & native & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
-                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException
-                    Return "Engine: DISM (fallback)" & Environment.NewLine & "Native engine unavailable: " & ex.Message & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
-                End Try
-            End If
-            Return "Engine: DISM" & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
+            If mode = "wimlib" Then Return "Engine: wimlib (image XML metadata)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
+            If mode = "DISM API" Then Return ReadMicrosoftImage(image, False)
+            If mode = "DISM.exe" Then Return "Engine: DISM.exe" & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
+            Dim native As String
+            Try
+                native = WimLibBridge.ReadMetadata(image)
+            Catch ex As Exception When IsInventoryFailure(ex)
+                Return "wimlib unavailable: " & ex.Message & Environment.NewLine & ReadMicrosoftImage(image, True)
+            End Try
+            ' Keep the native XML inventory even if the complementary Microsoft
+            ' reader is unavailable. Do not misreport the native read as failed.
+            Try
+                Return "Engine: wimlib (XML metadata)" & Environment.NewLine & native & Environment.NewLine & ReadMicrosoftImage(image, True)
+            Catch ex As Exception When IsInventoryFailure(ex)
+                Return "Engine: wimlib (XML metadata)" & Environment.NewLine & native & Environment.NewLine & "Microsoft inventory unavailable: " & ex.Message
+            End Try
         End Function
 
         Private Shared Function RunDism(ParamArray arguments As String()) As String
