@@ -59,7 +59,7 @@ Namespace IndependentDismGui
                                                  End Try
                                              End If
                                          End Sub
-            Controls.Add(root)
+            Me.Controls.Add(root)
             AddHandler browseButton.Click, AddressOf BrowseImage
             AddHandler inspectButton.Click, AddressOf InspectImage
             AddHandler mountsButton.Click, AddressOf InspectMounts
