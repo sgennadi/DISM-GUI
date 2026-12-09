@@ -117,10 +117,18 @@ Namespace IndependentDismGui
         End Sub
 
         Private Shared Function InspectWithEngine(image As String, mode As String) As String
-            ' Native preview currently returns only the first index name.
-            ' Auto preserves complete DISM inventory until native parity is verified.
+            ' Native preview enumerates names and descriptions; DISM provides full metadata.
+            ' Auto uses native index enumeration with explicit DISM fallback.
             If mode = "wimlib (preview)" Then
-                Return "Engine: wimlib (partial metadata preview)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
+                Return "Engine: wimlib (index names and descriptions)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
+            End If
+            If mode = "Auto" Then
+                Try
+                    Dim native = WimLibBridge.ReadMetadata(image)
+                    Return "Engine: wimlib (index names and descriptions)" & Environment.NewLine & native
+                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException
+                    Return "Engine: DISM (fallback)" & Environment.NewLine & "Native engine unavailable: " & ex.Message & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
+                End Try
             End If
             Return "Engine: DISM" & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
         End Function
