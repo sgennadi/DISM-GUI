@@ -106,3 +106,51 @@ if ($actual -ne '000A0D1AFF800A') { throw "Published GUI worker binary mismatch:
 $null = Read-GuiWorker $wim '\missing.bin' $false
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash -ne $before) { throw 'Published GUI worker changed the source' }
 Write-Host 'PASS: Published WinExe streamed exact binary bytes with DLL-only runtime; missing file rejected; original unchanged.'
+
+
+# Direct Microsoft DISM API test in the published GUI, with no CLI fallback.
+function Invoke-DismInventoryWorker([string[]]$workerArgs, [bool]$expectSuccess) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $guiExe
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+    $info.ArgumentList.Add('--internal-dism-inventory')
+    foreach ($arg in $workerArgs) { $info.ArgumentList.Add($arg) }
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $proc.Start()) { throw 'Cannot start direct DISM API worker' }
+        $started = $true
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(120000)) { throw 'Direct DISM API worker timed out' }
+        if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) { throw 'DISM API response stream timed out' }
+        if ($expectSuccess) {
+            if ($proc.ExitCode -ne 0) { throw "Direct DISM API worker failed: $($proc.ExitCode) $($stderr.Result)" }
+            if ([string]::IsNullOrWhiteSpace($stdout.Result)) { throw 'Missing DISM API response' }
+        } else {
+            if ($proc.ExitCode -eq 0 -or -not [string]::IsNullOrWhiteSpace($stdout.Result)) { throw 'Invalid DISM API request unexpectedly produced a successful report' }
+            if ($stderr.Result -notmatch 'DismGetImageInfo failed \(0x[0-9A-F]{8}\)') { throw "Expected native HRESULT diagnostic: $($stderr.Result)" }
+        }
+        return $stdout.Result
+    } finally {
+        if ($started -and -not $proc.HasExited) { $proc.Kill($true); $proc.WaitForExit() }
+        $proc.Dispose()
+    }
+}
+$before = (Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash
+$report = Invoke-DismInventoryWorker @('image',$wim) $true
+if ($report -notmatch '(?m)^Image count: 2\r?$' -or $report -notmatch '(?m)^Index: 1\r?\nName: Left\r?$' -or $report -notmatch '(?m)^Index: 2\r?\nName: Right\r?$') {
+    throw "DISM API WIM inventory mismatch: $report"
+}
+$mounts = Invoke-DismInventoryWorker @('mounts') $true
+if ($mounts -notmatch '(?m)^Mounted image count: [0-9]+\r?$') { throw "DISM API mounted-image inventory mismatch: $mounts" }
+$null = Invoke-DismInventoryWorker @('image',(Join-Path $work 'missing.wim')) $false
+$repeat = Invoke-DismInventoryWorker @('image',$wim) $true
+if ($repeat -ne $report) { throw 'DISM API repeated inventory changed' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash -ne $before) { throw 'DISM API changed the read-only fixture' }
+Write-Host 'PASS: direct DISM API image and mounted-image inventory, native error reporting, repeat query, unchanged source.'
