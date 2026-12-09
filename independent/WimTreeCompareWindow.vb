@@ -165,8 +165,8 @@ Namespace IndependentDismGui
             visibleRows = rows
             grid.RowCount = rows.Count
             grid.Invalidate()
-            Dim partial = scanResult.LeftTruncated OrElse scanResult.RightTruncated
-            status.Text = If(partial, "PARTIAL: entry limit reached. ", "") & If(scannedRecursive, "Tree: ", "Root only: ") & rows.Count & "/" & scanResult.Rows.Count & " shown; " & confirmed & " differences; " & unknown & " unknown. Matching paths are not hash-verified."
+            Dim isPartial = scanResult.LeftTruncated OrElse scanResult.RightTruncated
+            status.Text = If(isPartial, "PARTIAL: entry limit reached. ", "") & If(scannedRecursive, "Tree: ", "Root only: ") & rows.Count & "/" & scanResult.Rows.Count & " shown; " & confirmed & " differences; " & unknown & " unknown. Matching paths are not hash-verified."
         End Sub
 
         Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
