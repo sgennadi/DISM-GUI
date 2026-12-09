@@ -36,6 +36,12 @@ Write-Ascii $left 'same.txt' 'unchanged'
 Write-Ascii $right 'same.txt' 'unchanged'
 Write-Ascii $left 'length.txt' '1'
 Write-Ascii $right 'length.txt' '123456'
+# Force several SWM parts with distinct uncompressed file resources.
+for ($i = 1; $i -le 3; $i++) {
+    $payload = [byte[]]::new(768 * 1024)
+    [Random]::new(1400 + $i).NextBytes($payload)
+    [IO.File]::WriteAllBytes((Join-Path $left "payload-$i.bin"),$payload)
+}
 $marker = 'UNIQUE-WIM-SMOKE-CORRUPTION-PAYLOAD-832FAE92C7B449ED'
 Write-Ascii $left 'corrupt-me.txt' $marker
 $wim = Join-Path $work 'fixture.wim'
@@ -47,7 +53,12 @@ if ($position -lt 0) { throw 'Uncompressed payload not found in fixture' }
 $bytes[$position] = $bytes[$position] -bxor 1
 $corrupt = Join-Path $work 'corrupt.wim'
 [IO.File]::WriteAllBytes($corrupt,$bytes)
-& (Join-Path $out 'NativeSmoke.exe') $wim $corrupt
+$splitDir = Join-Path $work 'split'
+New-Item -ItemType Directory -Path $splitDir | Out-Null
+$swm = Join-Path $splitDir 'fixture.swm'
+& $cli[0].FullName split $wim $swm 1 --check
+if (@(Get-ChildItem -LiteralPath $splitDir -File -Filter '*.swm').Count -lt 2) { throw 'Split fixture did not produce multiple parts' }
+& (Join-Path $out 'NativeSmoke.exe') $wim $corrupt $swm
 if ($LASTEXITCODE -ne 0) { throw "Native smoke failed: $LASTEXITCODE" }
 
 
