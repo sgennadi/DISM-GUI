@@ -2,6 +2,7 @@ Option Strict On
 Imports System
 Imports System.IO
 Imports System.Text
+Imports System.Collections.Generic
 Imports System.Runtime.InteropServices
 
 Namespace IndependentDismGui
@@ -47,6 +48,21 @@ Namespace IndependentDismGui
         }
 
         Public Shared Function ReadMetadata(image As String) As String
+            Dim inventory = ReadInventory(image)
+            Dim result As New StringBuilder()
+            result.AppendLine("Image count: " & inventory.Count)
+            result.AppendLine("Values are image XML metadata, not mounted filesystem inventory.")
+            For Each item In inventory
+                result.AppendLine()
+                result.AppendLine("Index: " & item.Index)
+                For Each field In item.Values
+                    result.AppendLine(field.Key & ": " & If(String.IsNullOrEmpty(field.Value), "(not recorded)", field.Value))
+                Next
+            Next
+            Return result.ToString()
+        End Function
+
+        Public Shared Function ReadInventory(image As String) As IReadOnlyList(Of Wim360Index)
             SyncLock NativeGate
                 Dim absolutePath = Path.GetFullPath(image)
                 Using stream As New FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read)
@@ -72,7 +88,7 @@ Namespace IndependentDismGui
             End Using
         End Function
 
-        Private Shared Function ReadNative(image As String, count As Integer) As String
+        Private Shared Function ReadNative(image As String, count As Integer) As IReadOnlyList(Of Wim360Index)
             Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
             If Not File.Exists(dll) Then Throw New FileNotFoundException("Architecture-specific wimlib DLL is not installed.", dll)
             Dim library = NativeLibrary.Load(dll)
@@ -91,19 +107,17 @@ Namespace IndependentDismGui
                     If rc <> 0 Then Throw NativeFailure("open", rc, errorText)
                     If handle = IntPtr.Zero Then Throw New IOException("wimlib returned an empty handle.")
                     Try
-                        Dim result As New StringBuilder()
-                        result.AppendLine("Image count: " & count)
-                        result.AppendLine("Values are image XML metadata, not mounted filesystem inventory.")
+                        Dim result As New List(Of Wim360Index)()
                         For index As Integer = 1 To count
-                            result.AppendLine()
-                            result.AppendLine("Index: " & index)
+                            Dim properties As New Dictionary(Of String, String)(StringComparer.Ordinal)
                             For field As Integer = 0 To Fields.GetLength(0) - 1
                                 Dim value = ReadProperty(handle, index, Fields(field, 1), getProperty)
                                 If Fields(field, 1) = "WINDOWS/ARCH" Then value = ArchitectureName(value)
-                                result.AppendLine(Fields(field, 0) & ": " & If(String.IsNullOrEmpty(value), "(not recorded)", value))
+                                properties.Add(Fields(field, 0), value)
                             Next
+                            result.Add(New Wim360Index(index, properties))
                         Next
-                        Return result.ToString()
+                        Return result.AsReadOnly()
                     Finally
                         freeImage(handle)
                     End Try
