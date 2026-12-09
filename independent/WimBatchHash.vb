@@ -69,16 +69,11 @@ Namespace IndependentDismGui
             Dim counts(1) As Integer
             ' Refresh path/resource mappings while preventing external writes.
             Using guard As New FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read)
-                Dim current = Await Task.Run(Function() WimLibBridge.CompareTrees(absolutePath, leftIndex, rightIndex, recursive, cancellation), cancellation).ConfigureAwait(False)
-                Dim wanted As New HashSet(Of String)(StringComparer.Ordinal)
+                Dim wanted As New List(Of String)(selected.Count)
                 For Each row In selected
                     wanted.Add(row.Path)
                 Next
-                Dim found As New Dictionary(Of String, WimTreeRow)(StringComparer.Ordinal)
-                For Each row In current.Rows
-                    cancellation.ThrowIfCancellationRequested()
-                    If wanted.Contains(row.Path) Then found.Add(row.Path, row)
-                Next
+                Dim found = Await Task.Run(Function() WimLibBridge.ReadSelectedRows(absolutePath, leftIndex, rightIndex, wanted.AsReadOnly(), cancellation), cancellation).ConfigureAwait(False)
                 For Each previous In selected
                     cancellation.ThrowIfCancellationRequested()
                     Dim row As WimTreeRow = Nothing

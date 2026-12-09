@@ -14,6 +14,7 @@ Namespace IndependentDismGui
         Private Const MaxDirectoryEntries As Integer = 10000
         Private Const MaxTreeEntries As Integer = 150000
         Private Const RecursiveChildren As Integer = 3
+        Private Const PathDoesNotExist As Integer = 49
 
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function DirectoryCallback(entry As IntPtr, context As IntPtr) As Integer
@@ -112,7 +113,48 @@ Namespace IndependentDismGui
             End Function)
         End Function
 
-        Private Shared Function ListFromHandle(library As IntPtr, handle As IntPtr, errorText As GetErrorString, index As Integer, directory As String, flags As Integer, limit As Integer, cancellation As CancellationToken) As WimDirectoryListing
+        Public Shared Function ReadSelectedRows(image As String, leftIndex As Integer, rightIndex As Integer, paths As IReadOnlyList(Of String), cancellation As CancellationToken) As IReadOnlyDictionary(Of String, WimTreeRow)
+            If paths Is Nothing OrElse paths.Count = 0 Then Throw New ArgumentException("No paths selected.")
+            Dim unique As New HashSet(Of String)(StringComparer.Ordinal)
+            For Each item In paths
+                If String.IsNullOrEmpty(item) OrElse Not item.StartsWith("\", StringComparison.Ordinal) OrElse item.Length < 2 OrElse item.IndexOf(ChrW(0)) >= 0 OrElse Not unique.Add(item) Then Throw New InvalidDataException("Invalid or duplicate selected WIM path.")
+            Next
+            Return WithImage(Of IReadOnlyDictionary(Of String, WimTreeRow))(image, Function(library, handle, errorText, count)
+                If leftIndex < 1 OrElse leftIndex > count OrElse rightIndex < 1 OrElse rightIndex > count Then Throw New ArgumentOutOfRangeException("index")
+                ' Group exact lookups by index, avoiding repeated selection of
+                ' image metadata and enumeration of unrelated directory entries.
+                Dim left As New Dictionary(Of String, WimDirectoryEntry)(StringComparer.Ordinal)
+                Dim right As New Dictionary(Of String, WimDirectoryEntry)(StringComparer.Ordinal)
+                For Each item In paths
+                    cancellation.ThrowIfCancellationRequested()
+                    left.Add(item, ReadExactEntry(library, handle, errorText, leftIndex, item, cancellation))
+                Next
+                If rightIndex = leftIndex Then
+                    right = left
+                Else
+                    For Each item In paths
+                        cancellation.ThrowIfCancellationRequested()
+                        right.Add(item, ReadExactEntry(library, handle, errorText, rightIndex, item, cancellation))
+                    Next
+                End If
+                Dim result As New Dictionary(Of String, WimTreeRow)(StringComparer.Ordinal)
+                For Each item In paths
+                    cancellation.ThrowIfCancellationRequested()
+                    If left(item) IsNot Nothing OrElse right(item) IsNot Nothing Then result.Add(item, New WimTreeRow(item, left(item), right(item), False, False))
+                Next
+                Return New System.Collections.ObjectModel.ReadOnlyDictionary(Of String, WimTreeRow)(result)
+            End Function)
+        End Function
+
+        Private Shared Function ReadExactEntry(library As IntPtr, handle As IntPtr, errorText As GetErrorString, index As Integer, item As String, cancellation As CancellationToken) As WimDirectoryEntry
+            ' With flags=0 the public iterator visits the specified entry only.
+            Dim listing = ListFromHandle(library, handle, errorText, index, item, 0, 1, cancellation, True)
+            If listing.Entries.Count = 0 AndAlso Not listing.Truncated Then Return Nothing
+            If listing.Truncated OrElse listing.Entries.Count <> 1 OrElse Not String.Equals(listing.Entries(0).FullPath, item, StringComparison.Ordinal) Then Throw New InvalidDataException("Exact WIM path lookup returned an unexpected entry: " & item)
+            Return listing.Entries(0)
+        End Function
+
+        Private Shared Function ListFromHandle(library As IntPtr, handle As IntPtr, errorText As GetErrorString, index As Integer, directory As String, flags As Integer, limit As Integer, cancellation As CancellationToken, Optional allowMissing As Boolean = False) As WimDirectoryListing
             cancellation.ThrowIfCancellationRequested()
             Dim iterate = Marshal.GetDelegateForFunctionPointer(Of IterateDirectory)(NativeLibrary.GetExport(library, "wimlib_iterate_dir_tree"))
             Dim entries As New List(Of WimDirectoryEntry)()
@@ -152,6 +194,7 @@ Namespace IndependentDismGui
             GC.KeepAlive(callback)
             cancellation.ThrowIfCancellationRequested()
             If callbackError IsNot Nothing Then Throw New IOException("Failed to read directory metadata.", callbackError)
+            If allowMissing AndAlso rc = PathDoesNotExist AndAlso entries.Count = 0 AndAlso Not truncated Then Return New WimDirectoryListing(entries.AsReadOnly(), False)
             If rc <> 0 AndAlso Not truncated Then Throw NativeFailure("directory listing", rc, errorText)
             If flags = ChildrenOnly Then
                 entries.Sort(Function(a, b)
