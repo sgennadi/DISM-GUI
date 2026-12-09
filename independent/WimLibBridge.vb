@@ -36,9 +36,24 @@ Namespace IndependentDismGui
                 Dim rc = open(image, 0, handle)
                 If rc <> 0 Then Throw New IOException("wimlib open error: " & rc)
                 Try
-                    Dim firstName = name(handle, 1)
-                    Dim firstDescription = description(handle, 1)
-                    Return "Image 1: " & If(firstName = IntPtr.Zero, "(unnamed or absent)", Marshal.PtrToStringUni(firstName)) & Environment.NewLine & "Description: " & If(firstDescription = IntPtr.Zero, "", Marshal.PtrToStringUni(firstDescription))
+                    Dim count As UInteger
+                    Using stream As New FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read)
+                        Using reader As New BinaryReader(stream)
+                            Dim magic = reader.ReadBytes(8)
+                            If BitConverter.ToString(magic) <> "4D-53-57-49-4D-00-00-00" Then Throw New InvalidDataException("Unsupported WIM header.")
+                            stream.Position = 44
+                            count = reader.ReadUInt32()
+                        End Using
+                    End Using
+                    If count = 0 OrElse count > 100000UI Then Throw New InvalidDataException("Unexpected WIM image count.")
+                    Dim result As New StringBuilder()
+                    For index As Integer = 1 To CInt(count)
+                        Dim imageName = name(handle, index)
+                        Dim imageDescription = description(handle, index)
+                        result.AppendLine("Image " & index & ": " & If(imageName = IntPtr.Zero, "(unnamed)", Marshal.PtrToStringUni(imageName)))
+                        result.AppendLine("Description: " & If(imageDescription = IntPtr.Zero, "", Marshal.PtrToStringUni(imageDescription)))
+                    Next
+                    Return result.ToString()
                 Finally
                     free(handle)
                 End Try
