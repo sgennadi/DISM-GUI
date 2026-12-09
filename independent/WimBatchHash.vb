@@ -58,7 +58,7 @@ Namespace IndependentDismGui
         Private Shared Async Function ReadResource(image As String, index As Integer, entry As WimDirectoryEntry, cache As Dictionary(Of String, String), unreadPreloaded As HashSet(Of String), counts As Integer(), cancellation As CancellationToken) As Task(Of String)
             cancellation.ThrowIfCancellationRequested()
             If Not Eligible(entry) Then Return ""
-            ' Within one read-locked, standalone archive the stored SHA-1
+            ' Within one read-locked archive set the stored SHA-1
             ' identifies its resource. Never share this cache across archives.
             Dim key = ResourceKey(entry)
             Dim digest As String = Nothing
@@ -83,7 +83,7 @@ Namespace IndependentDismGui
             Dim unreadPreloaded As New HashSet(Of String)(StringComparer.Ordinal)
             Dim usedFallback As Boolean = False
             ' Refresh path/resource mappings while preventing external writes.
-            Using guard As New FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read)
+            Using guard As New WimReadArchive(absolutePath)
                 Dim wanted As New List(Of String)(selected.Count)
                 For Each row In selected
                     wanted.Add(row.Path)
