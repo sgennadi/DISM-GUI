@@ -55,7 +55,7 @@ Namespace IndependentDismGui
             Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 30))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 70))
-            filterBox.Items.AddRange(New Object() {"All", "Differences", "Left only", "Right only", "Metadata differs", "Both - unverified", "Unknown left", "Unknown right"})
+            filterBox.Items.AddRange(New Object() {"All", "Differences", "Left only", "Right only", "Metadata differs", "Size differs", "Stream count differs", "Stored SHA-1 differs", "Stored SHA-1 matches", "Both - unverified", "Unknown left", "Unknown right"})
             filterBox.SelectedIndex = 0
             filters.Controls.Add(filterBox, 0, 0)
             filters.Controls.Add(searchBox, 1, 0)
@@ -63,9 +63,11 @@ Namespace IndependentDismGui
             grid.Columns.Add("Path", "Image path")
             grid.Columns.Add("LeftKind", "Index " & left)
             grid.Columns.Add("RightKind", "Index " & right)
+            grid.Columns.Add("LeftSize", "Left bytes")
+            grid.Columns.Add("RightSize", "Right bytes")
             grid.Columns.Add("Result", "Result")
             grid.Columns(0).FillWeight = 240
-            grid.Columns(3).FillWeight = 100
+            grid.Columns(5).FillWeight = 150
             For Each column As DataGridViewColumn In grid.Columns
                 column.SortMode = DataGridViewColumnSortMode.NotSortable
             Next
@@ -150,7 +152,7 @@ Namespace IndependentDismGui
             Dim confirmed As Integer = 0
             Dim unknown As Integer = 0
             For Each entry In scanResult.Rows
-                Dim difference = entry.Status = "Left only" OrElse entry.Status = "Right only" OrElse entry.Status = "Metadata differs"
+                Dim difference = entry.Status = "Left only" OrElse entry.Status = "Right only" OrElse entry.Status = "Metadata differs" OrElse entry.Status = "Size differs" OrElse entry.Status = "Stream count differs" OrElse entry.Status = "Stored SHA-1 differs"
                 If difference Then confirmed += 1
                 If entry.Status.StartsWith("Unknown", StringComparison.Ordinal) Then unknown += 1
                 If mode = "Differences" Then
@@ -166,7 +168,7 @@ Namespace IndependentDismGui
             grid.RowCount = rows.Count
             grid.Invalidate()
             Dim isPartial = scanResult.LeftTruncated OrElse scanResult.RightTruncated
-            status.Text = If(isPartial, "PARTIAL: entry limit reached. ", "") & If(scannedRecursive, "Tree: ", "Root only: ") & rows.Count & "/" & scanResult.Rows.Count & " shown; " & confirmed & " differences; " & unknown & " unknown. Matching paths are not hash-verified."
+            status.Text = If(isPartial, "PARTIAL: entry limit reached. ", "") & If(scannedRecursive, "Tree: ", "Root only: ") & rows.Count & "/" & scanResult.Rows.Count & " shown; " & confirmed & " differences; " & unknown & " unknown. Stored SHA-1 is metadata only; file bytes have not been verified."
         End Sub
 
         Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
@@ -176,7 +178,9 @@ Namespace IndependentDismGui
                 Case 0 : e.Value = row.Path
                 Case 1 : e.Value = If(row.LeftEntry Is Nothing, "", row.LeftEntry.Kind)
                 Case 2 : e.Value = If(row.RightEntry Is Nothing, "", row.RightEntry.Kind)
-                Case 3 : e.Value = row.Status
+                Case 3 : e.Value = If(row.LeftEntry Is Nothing, "", row.LeftEntry.SizeText)
+                Case 4 : e.Value = If(row.RightEntry Is Nothing, "", row.RightEntry.SizeText)
+                Case 5 : e.Value = row.Status
             End Select
         End Sub
 
@@ -188,9 +192,9 @@ Namespace IndependentDismGui
                     If String.Equals(Path.GetFullPath(dialog.FileName), Path.GetFullPath(sourcePath), StringComparison.OrdinalIgnoreCase) OrElse Not String.Equals(Path.GetExtension(dialog.FileName), ".csv", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Choose a CSV destination distinct from the source image.")
                     Using stream As New FileStream(dialog.FileName, FileMode.CreateNew, FileAccess.Write, FileShare.None)
                         Using writer As New StreamWriter(stream, New System.Text.UTF8Encoding(True))
-                            writer.WriteLine("Left index,Right index,Scope,Left partial,Right partial,Path,Left type,Right type,Result")
+                            writer.WriteLine("Left index,Right index,Scope,Left partial,Right partial,Path,Left type,Right type,Left bytes,Right bytes,Left stored SHA1,Right stored SHA1,Result")
                             For Each row In visibleRows
-                                writer.WriteLine(String.Join(",", New String() {leftIndex.ToString(), rightIndex.ToString(), If(scannedRecursive, "Tree", "Root"), scanResult.LeftTruncated.ToString(), scanResult.RightTruncated.ToString(), Csv(row.Path), Csv(If(row.LeftEntry Is Nothing, "", row.LeftEntry.Kind)), Csv(If(row.RightEntry Is Nothing, "", row.RightEntry.Kind)), Csv(row.Status)}))
+                                writer.WriteLine(String.Join(",", New String() {leftIndex.ToString(), rightIndex.ToString(), If(scannedRecursive, "Tree", "Root"), scanResult.LeftTruncated.ToString(), scanResult.RightTruncated.ToString(), Csv(row.Path), Csv(If(row.LeftEntry Is Nothing, "", row.LeftEntry.Kind)), Csv(If(row.RightEntry Is Nothing, "", row.RightEntry.Kind)), Csv(If(row.LeftEntry Is Nothing, "", row.LeftEntry.SizeText)), Csv(If(row.RightEntry Is Nothing, "", row.RightEntry.SizeText)), Csv(If(row.LeftEntry Is Nothing, "", If(row.LeftEntry.StoredSha1, ""))), Csv(If(row.RightEntry Is Nothing, "", If(row.RightEntry.StoredSha1, ""))), Csv(row.Status)}))
                             Next
                         End Using
                     End Using
