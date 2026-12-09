@@ -21,3 +21,7 @@ Open a WIM/ESD and select WIM 360 to read a single native metadata inventory. Co
 ## Native file browser (preview)
 
 Use Browse left or Browse right in WIM 360 to list a selected index's directory contents directly through the public wimlib directory iterator. Double-click regular directories, use Up or Refresh, and filter by name. Lists are capped at 10,000 entries per folder and explicitly marked partial; reparse points are not followed. No extraction, mount, filesystem writes, data hashes or file contents comparison are performed. Native Windows ABI and real-image tests remain required.
+
+## File tree comparison (preview)
+
+Select two indexes in WIM 360 and choose Compare files. Compare root entries or recursively inspect both index trees in a single native image session. The view identifies left/right-only paths and attribute/type differences. Matching paths are explicitly unverified; file sizes, streams and hashes are not yet compared. The scan is cancellable and the table is virtualized. Limits: 10,000 root entries or 150,000 recursive entries per index; missing entries on a truncated side are unknown, not confirmed differences. CSV export includes scope, truncation and displayed row statuses and requires a new CSV file. Real native runtime tests remain outstanding.

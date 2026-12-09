@@ -1,0 +1,210 @@
+Option Strict On
+Imports System
+Imports System.Collections.Generic
+Imports System.Drawing
+Imports System.IO
+Imports System.Threading
+Imports System.Threading.Tasks
+Imports System.Windows.Forms
+
+Namespace IndependentDismGui
+    Friend NotInheritable Class WimTreeCompareWindow
+        Inherits Form
+
+        Private ReadOnly sourcePath As String
+        Private ReadOnly leftIndex As Integer
+        Private ReadOnly rightIndex As Integer
+        Private ReadOnly scanButton As New Button() With {.Text = "Compare", .AutoSize = True}
+        Private ReadOnly cancelButton As New Button() With {.Text = "Cancel scan", .AutoSize = True, .Enabled = False}
+        Private ReadOnly exportButton As New Button() With {.Text = "Export CSV", .AutoSize = True, .Enabled = False}
+        Private ReadOnly recursiveBox As New CheckBox() With {.Text = "Include subfolders", .Checked = True, .AutoSize = True}
+        Private ReadOnly filterBox As New ComboBox() With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
+        Private ReadOnly searchBox As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Filter image paths"}
+        Private ReadOnly status As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True}
+        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .VirtualMode = True, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText}
+        Private ReadOnly debounce As New System.Windows.Forms.Timer() With {.Interval = 250}
+        Private scanCancellation As CancellationTokenSource
+        Private scanResult As WimTreeComparisonResult
+        Private visibleRows As New List(Of WimTreeRow)()
+        Private scannedRecursive As Boolean
+
+        Public Sub New(source As String, left As Integer, right As Integer)
+            sourcePath = source
+            leftIndex = left
+            rightIndex = right
+            Text = "WIM 360 - File tree comparison"
+            StartPosition = FormStartPosition.CenterParent
+            AutoScaleMode = AutoScaleMode.Dpi
+            MinimumSize = New Size(760, 460)
+            Size = New Size(1160, 730)
+
+            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(12)}
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            Dim caption As New Label() With {.Text = "Index " & left & " vs " & right & " - read-only path and attribute comparison", .AutoSize = True}
+            layout.Controls.Add(caption, 0, 0)
+            Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            commands.Controls.Add(recursiveBox)
+            commands.Controls.Add(scanButton)
+            commands.Controls.Add(cancelButton)
+            commands.Controls.Add(exportButton)
+            layout.Controls.Add(commands, 0, 1)
+            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}
+            filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 30))
+            filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 70))
+            filterBox.Items.AddRange(New Object() {"All", "Differences", "Left only", "Right only", "Metadata differs", "Both - unverified", "Unknown left", "Unknown right"})
+            filterBox.SelectedIndex = 0
+            filters.Controls.Add(filterBox, 0, 0)
+            filters.Controls.Add(searchBox, 1, 0)
+            layout.Controls.Add(filters, 0, 2)
+            grid.Columns.Add("Path", "Image path")
+            grid.Columns.Add("LeftKind", "Index " & left)
+            grid.Columns.Add("RightKind", "Index " & right)
+            grid.Columns.Add("Result", "Result")
+            grid.Columns(0).FillWeight = 240
+            grid.Columns(3).FillWeight = 100
+            For Each column As DataGridViewColumn In grid.Columns
+                column.SortMode = DataGridViewColumnSortMode.NotSortable
+            Next
+            layout.Controls.Add(grid, 0, 3)
+            layout.Controls.Add(status, 0, 4)
+            Me.Controls.Add(layout)
+            status.Text = "Select Compare. File hashes and file data are not verified."
+            AddHandler grid.CellValueNeeded, AddressOf ReadCell
+            AddHandler scanButton.Click, AddressOf StartScan
+            AddHandler cancelButton.Click, Sub(sender, e) RequestCancellation()
+            AddHandler exportButton.Click, AddressOf ExportCsv
+            AddHandler filterBox.SelectedIndexChanged, Sub(sender, e) ApplyFilter()
+            AddHandler searchBox.TextChanged, Sub(sender, e)
+                                                  debounce.Stop()
+                                                  debounce.Start()
+                                              End Sub
+            AddHandler debounce.Tick, Sub(sender, e)
+                                          debounce.Stop()
+                                          ApplyFilter()
+                                      End Sub
+            AddHandler FormClosing, AddressOf HandleClosing
+        End Sub
+
+        Private Async Sub StartScan(sender As Object, e As EventArgs)
+            If scanCancellation IsNot Nothing Then Return
+            Dim tokenSource As New CancellationTokenSource()
+            scanCancellation = tokenSource
+            Dim recursive = recursiveBox.Checked
+            scanResult = Nothing
+            visibleRows.Clear()
+            grid.RowCount = 0
+            scanButton.Enabled = False
+            recursiveBox.Enabled = False
+            exportButton.Enabled = False
+            cancelButton.Enabled = True
+            status.Text = "Reading both indexes..."
+            Try
+                Dim result = Await Task.Run(Function() WimLibBridge.CompareTrees(sourcePath, leftIndex, rightIndex, recursive, tokenSource.Token))
+                If IsDisposed OrElse Disposing Then Return
+                tokenSource.Token.ThrowIfCancellationRequested()
+                scanResult = result
+                scannedRecursive = recursive
+                ApplyFilter()
+            Catch ex As OperationCanceledException
+                If Not IsDisposed AndAlso Not Disposing Then status.Text = "Cancelled. No incomplete comparison retained."
+            Catch ex As Exception
+                If Not IsDisposed AndAlso Not Disposing Then status.Text = "Comparison failed: " & ex.Message
+            Finally
+                scanCancellation = Nothing
+                tokenSource.Dispose()
+                If Not IsDisposed AndAlso Not Disposing Then
+                    scanButton.Enabled = True
+                    recursiveBox.Enabled = True
+                    cancelButton.Enabled = False
+                    exportButton.Enabled = scanResult IsNot Nothing
+                End If
+            End Try
+        End Sub
+
+        Private Sub RequestCancellation()
+            If scanCancellation Is Nothing Then Return
+            scanCancellation.Cancel()
+            cancelButton.Enabled = False
+            status.Text = "Cancelling native scan..."
+        End Sub
+
+        Private Sub HandleClosing(sender As Object, e As FormClosingEventArgs)
+            If scanCancellation IsNot Nothing Then
+                e.Cancel = True
+                RequestCancellation()
+            Else
+                debounce.Stop()
+                debounce.Dispose()
+            End If
+        End Sub
+
+        Private Sub ApplyFilter()
+            If scanResult Is Nothing Then Return
+            Dim mode = CStr(filterBox.SelectedItem)
+            Dim query = searchBox.Text.Trim()
+            Dim rows As New List(Of WimTreeRow)()
+            Dim confirmed As Integer = 0
+            Dim unknown As Integer = 0
+            For Each entry In scanResult.Rows
+                Dim difference = entry.Status = "Left only" OrElse entry.Status = "Right only" OrElse entry.Status = "Metadata differs"
+                If difference Then confirmed += 1
+                If entry.Status.StartsWith("Unknown", StringComparison.Ordinal) Then unknown += 1
+                If mode = "Differences" Then
+                    If Not difference Then Continue For
+                ElseIf mode <> "All" AndAlso mode <> entry.Status Then
+                    Continue For
+                End If
+                If query.Length > 0 AndAlso Not entry.Path.Contains(query, StringComparison.OrdinalIgnoreCase) Then Continue For
+                rows.Add(entry)
+            Next
+            grid.RowCount = 0
+            visibleRows = rows
+            grid.RowCount = rows.Count
+            grid.Invalidate()
+            Dim partial = scanResult.LeftTruncated OrElse scanResult.RightTruncated
+            status.Text = If(partial, "PARTIAL: entry limit reached. ", "") & If(scannedRecursive, "Tree: ", "Root only: ") & rows.Count & "/" & scanResult.Rows.Count & " shown; " & confirmed & " differences; " & unknown & " unknown. Matching paths are not hash-verified."
+        End Sub
+
+        Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
+            If e.RowIndex < 0 OrElse e.RowIndex >= visibleRows.Count Then Return
+            Dim row = visibleRows(e.RowIndex)
+            Select Case e.ColumnIndex
+                Case 0 : e.Value = row.Path
+                Case 1 : e.Value = If(row.LeftEntry Is Nothing, "", row.LeftEntry.Kind)
+                Case 2 : e.Value = If(row.RightEntry Is Nothing, "", row.RightEntry.Kind)
+                Case 3 : e.Value = row.Status
+            End Select
+        End Sub
+
+        Private Sub ExportCsv(sender As Object, e As EventArgs)
+            If scanResult Is Nothing OrElse scanCancellation IsNot Nothing Then Return
+            Using dialog As New SaveFileDialog() With {.Filter = "CSV report|*.csv", .FileName = "wim360-tree-compare.csv", .OverwritePrompt = True, .AddExtension = True, .DefaultExt = "csv"}
+                If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
+                Try
+                    If String.Equals(Path.GetFullPath(dialog.FileName), Path.GetFullPath(sourcePath), StringComparison.OrdinalIgnoreCase) OrElse Not String.Equals(Path.GetExtension(dialog.FileName), ".csv", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Choose a CSV destination distinct from the source image.")
+                    Using stream As New FileStream(dialog.FileName, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                        Using writer As New StreamWriter(stream, New System.Text.UTF8Encoding(True))
+                            writer.WriteLine("Left index,Right index,Scope,Left partial,Right partial,Path,Left type,Right type,Result")
+                            For Each row In visibleRows
+                                writer.WriteLine(String.Join(",", New String() {leftIndex.ToString(), rightIndex.ToString(), If(scannedRecursive, "Tree", "Root"), scanResult.LeftTruncated.ToString(), scanResult.RightTruncated.ToString(), Csv(row.Path), Csv(If(row.LeftEntry Is Nothing, "", row.LeftEntry.Kind)), Csv(If(row.RightEntry Is Nothing, "", row.RightEntry.Kind)), Csv(row.Status)}))
+                            Next
+                        End Using
+                    End Using
+                    MessageBox.Show(Me, "Exported " & visibleRows.Count & " displayed rows.", "WIM 360", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                Catch ex As Exception
+                    MessageBox.Show(Me, "Export failed: " & ex.Message & Environment.NewLine & "Use a new CSV filename.", "WIM 360", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                End Try
+            End Using
+        End Sub
+
+        Private Shared Function Csv(value As String) As String
+            Dim quote = ChrW(34).ToString()
+            If value.Length > 0 AndAlso "=+-@".Contains(value(0)) Then value = "'" & value
+            Return quote & value.Replace(quote, quote & quote) & quote
+        End Function
+    End Class
+End Namespace

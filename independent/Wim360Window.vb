@@ -17,6 +17,7 @@ Namespace IndependentDismGui
         Private ReadOnly swapButton As New Button() With {.Text = "Swap", .AutoSize = True}
         Private ReadOnly browseLeft As New Button() With {.Text = "Browse left", .AutoSize = True}
         Private ReadOnly browseRight As New Button() With {.Text = "Browse right", .AutoSize = True}
+        Private ReadOnly compareTreeButton As New Button() With {.Text = "Compare files", .AutoSize = True}
         Private ReadOnly sourcePath As String
         Private updating As Boolean
 
@@ -52,13 +53,15 @@ Namespace IndependentDismGui
             pick.Controls.Add(browseLeft, 5, 0)
             pick.Controls.Add(browseRight, 6, 0)
             layout.Controls.Add(pick, 0, 1)
-            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3}
+            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 30))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 70))
             filters.Controls.Add(New Label() With {.Text = "Show", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
             filters.Controls.Add(filter, 1, 0)
+            filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             filters.Controls.Add(searchBox, 2, 0)
+            filters.Controls.Add(compareTreeButton, 3, 0)
             layout.Controls.Add(filters, 0, 2)
             grid.Columns.Add("Field", "Property")
             grid.Columns.Add("LeftValue", "Left index")
@@ -88,9 +91,19 @@ Namespace IndependentDismGui
             AddHandler filter.SelectedIndexChanged, AddressOf RefreshComparison
             AddHandler searchBox.TextChanged, AddressOf RefreshComparison
             AddHandler swapButton.Click, AddressOf SwapIndexes
+            AddHandler compareTreeButton.Click, AddressOf OpenTreeCompare
             AddHandler browseLeft.Click, Sub(sender, e) BrowseIndex(leftIndex)
             AddHandler browseRight.Click, Sub(sender, e) BrowseIndex(rightIndex)
             RefreshComparison(Me, EventArgs.Empty)
+        End Sub
+
+        Private Sub OpenTreeCompare(sender As Object, e As EventArgs)
+            Dim left = TryCast(leftIndex.SelectedItem, Wim360Index)
+            Dim right = TryCast(rightIndex.SelectedItem, Wim360Index)
+            If left Is Nothing OrElse right Is Nothing Then Return
+            Using dialog As New WimTreeCompareWindow(sourcePath, left.Index, right.Index)
+                dialog.ShowDialog(Me)
+            End Using
         End Sub
 
         Private Sub BrowseIndex(selector As ComboBox)
