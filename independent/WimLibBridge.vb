@@ -1,5 +1,6 @@
 Imports System
 Imports System.IO
+Imports System.Text
 Imports System.Runtime.InteropServices
 
 Namespace IndependentDismGui
@@ -10,6 +11,8 @@ Namespace IndependentDismGui
         Private Delegate Sub FreeWim(handle As IntPtr)
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function ImageName(handle As IntPtr, index As Integer) As IntPtr
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function ImageDescription(handle As IntPtr, index As Integer) As IntPtr
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function GlobalInit(flags As Integer) As Integer
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
@@ -28,12 +31,14 @@ Namespace IndependentDismGui
                 Dim initResult = init(0)
                 If initResult <> 0 Then Throw New IOException("wimlib initialization error: " & initResult)
                 Try
+                Dim description = Marshal.GetDelegateForFunctionPointer(Of ImageDescription)(NativeLibrary.GetExport(library, "wimlib_get_image_description"))
                 Dim handle As IntPtr = IntPtr.Zero
                 Dim rc = open(image, 0, handle)
                 If rc <> 0 Then Throw New IOException("wimlib open error: " & rc)
                 Try
                     Dim firstName = name(handle, 1)
-                    Return "Image 1: " & If(firstName = IntPtr.Zero, "(unnamed or absent)", Marshal.PtrToStringUni(firstName))
+                    Dim firstDescription = description(handle, 1)
+                    Return "Image 1: " & If(firstName = IntPtr.Zero, "(unnamed or absent)", Marshal.PtrToStringUni(firstName)) & Environment.NewLine & "Description: " & If(firstDescription = IntPtr.Zero, "", Marshal.PtrToStringUni(firstDescription))
                 Finally
                     free(handle)
                 End Try
