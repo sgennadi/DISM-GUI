@@ -13,5 +13,6 @@
     <Compile Include="../../independent/WimTreeComparison.vb" Link="WimTreeComparison.vb" />
     <Compile Include="../../independent/WimFileHash.vb" Link="WimFileHash.vb" />
     <Compile Include="../../independent/WimNativeStreamWorker.vb" Link="WimNativeStreamWorker.vb" />
+    <Compile Include="../../independent/WimBatchHash.vb" Link="WimBatchHash.vb" />
   </ItemGroup>
 </Project>

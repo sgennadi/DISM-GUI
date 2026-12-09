@@ -43,6 +43,11 @@ Namespace NativeSmoke
             Require(result.Rows.Any(Function(row) row.Path.EndsWith("\data.txt", StringComparison.Ordinal) AndAlso row.Status = "Stored SHA-1 differs"), "same-length content change")
             Require(result.Rows.Any(Function(row) row.Path.EndsWith("\same.txt", StringComparison.Ordinal) AndAlso row.Status = "Stored SHA-1 matches"), "stored hash match")
             Require(result.Rows.Any(Function(row) row.Path.EndsWith("\length.txt", StringComparison.Ordinal) AndAlso row.Status = "Size differs"), "size change")
+            Dim selection = result.Rows.Where(Function(row) row.Path.EndsWith("\data.txt", StringComparison.Ordinal) OrElse row.Path.EndsWith("\same.txt", StringComparison.Ordinal)).ToArray()
+            Dim batch = WimBatchHash.CompareAsync(image, 1, 2, selection, True, Nothing, CancellationToken.None).GetAwaiter().GetResult()
+            Require(batch.Rows.Count = 2 AndAlso batch.ResourcesRead = 3 AndAlso batch.CacheHits = 1, "batch reads distinct resources once")
+            Require(batch.Rows.Any(Function(row) row.Path.EndsWith("\data.txt", StringComparison.Ordinal) AndAlso row.Result = "SHA-256 differs"), "batch changed bytes")
+            Require(batch.Rows.Any(Function(row) row.Path.EndsWith("\same.txt", StringComparison.Ordinal) AndAlso row.Result = "SHA-256 matches"), "batch matching bytes")
             Require(WimLibBridge.VerifyIntegrity(image, CancellationToken.None) = 2, "native full verification")
             Require(before = Digest(image), "source remains unchanged")
             Dim rejected As Boolean = False
