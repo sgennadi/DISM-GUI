@@ -46,3 +46,49 @@ $corrupt = Join-Path $work 'corrupt.wim'
 [IO.File]::WriteAllBytes($corrupt,$bytes)
 & (Join-Path $out 'NativeSmoke.exe') $wim $corrupt
 if ($LASTEXITCODE -ne 0) { throw "Native smoke failed: $LASTEXITCODE" }
+
+
+# Exercise the actual published WinExe with redirected binary stdout, not just
+# the console smoke harness. The runtime directory contains DLLs only.
+$guiOut = Join-Path $work 'published-gui'
+dotnet publish independent/DismGui.Independent.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o $guiOut
+$guiNative = Join-Path $guiOut "native/$($env:TARGET_ARCH)"
+New-Item -ItemType Directory -Path $guiNative -Force | Out-Null
+Get-ChildItem -LiteralPath $dll[0].DirectoryName -File -Filter '*.dll' | Copy-Item -Destination $guiNative
+$guiExe = Join-Path $guiOut 'DISM GUI Independent.exe'
+if (-not (Test-Path -LiteralPath $guiExe -PathType Leaf)) { throw 'Published GUI executable missing' }
+if (@(Get-ChildItem -LiteralPath $guiOut -Recurse -File -Filter 'wimlib-imagex.exe').Count -ne 0) { throw 'Unwanted runtime CLI dependency' }
+function Read-GuiWorker([string]$imagePath, [string]$internalPath, [bool]$expectSuccess) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $guiExe
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($arg in @('--internal-wim-stream',$imagePath,'1',$internalPath)) {
+        $info.ArgumentList.Add($arg)
+    }
+    $process = [Diagnostics.Process]::new()
+    $buffer = [IO.MemoryStream]::new()
+    $process.StartInfo = $info
+    try {
+        if (-not $process.Start()) { throw 'Cannot launch published GUI worker' }
+        $read = $process.StandardOutput.BaseStream.CopyToAsync($buffer)
+        $err = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(60000)) { throw 'GUI worker timed out' }
+        if (-not $read.Wait(10000) -or -not $err.Wait(10000)) { throw 'GUI worker stream timed out' }
+        if ($expectSuccess -and $process.ExitCode -ne 0) { throw "GUI worker failed: $($process.ExitCode) $($err.Result)" }
+        if (-not $expectSuccess -and $process.ExitCode -eq 0) { throw 'GUI worker unexpectedly succeeded' }
+        return [Convert]::ToHexString($buffer.ToArray())
+    } finally {
+        if (-not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
+        $buffer.Dispose()
+    }
+}
+$before = (Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash
+$actual = Read-GuiWorker $wim '\binary.bin' $true
+if ($actual -ne '000A0D1AFF800A') { throw "Published GUI worker binary mismatch: $actual" }
+$null = Read-GuiWorker $wim '\missing.bin' $false
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash -ne $before) { throw 'Published GUI worker changed the source' }
+Write-Host 'PASS: Published WinExe streamed exact binary bytes with DLL-only runtime; missing file rejected; original unchanged.'
