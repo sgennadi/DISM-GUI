@@ -101,6 +101,32 @@ Namespace IndependentDismGui
             End Function)
         End Function
 
+        Friend Shared Sub ServeDirectorySession(image As String, index As Integer)
+            If Not Console.IsInputRedirected OrElse Not Console.IsOutputRedirected Then Throw New InvalidOperationException("Directory worker requires redirected streams.")
+            Console.OutputEncoding = New UTF8Encoding(False)
+            WithImage(Of Integer)(image, Function(library, handle, errorText, count)
+                If index < 1 OrElse index > count Then Throw New ArgumentOutOfRangeException(NameOf(index))
+                Do
+                    Dim line = Console.In.ReadLine()
+                    If line Is Nothing Then Exit Do
+                    Dim reply As WimDirectoryReply
+                    Try
+                        Dim target = WimDirectoryProtocol.DecodePath(line)
+                        If target <> "\" Then
+                            Dim item = ReadExactEntry(library, handle, errorText, index, target, CancellationToken.None)
+                            If item Is Nothing OrElse Not item.IsDirectory OrElse item.IsReparsePoint Then Throw New IOException("Directory not found or not a regular directory.")
+                        End If
+                        reply = WimDirectoryReply.FromListing(ListFromHandle(library, handle, errorText, index, target, ChildrenOnly, MaxDirectoryEntries, CancellationToken.None))
+                    Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is FormatException
+                        reply = New WimDirectoryReply() With {.ErrorMessage = ex.Message}
+                    End Try
+                    Console.Out.WriteLine(System.Text.Json.JsonSerializer.Serialize(reply))
+                    Console.Out.Flush()
+                Loop
+                Return 0
+            End Function)
+        End Sub
+
         Public Shared Function CompareTrees(image As String, leftIndex As Integer, rightIndex As Integer, recursive As Boolean, cancellation As CancellationToken) As WimTreeComparisonResult
             Return WithImage(Of WimTreeComparisonResult)(image, Function(library, handle, errorText, count)
                 If leftIndex < 1 OrElse leftIndex > count OrElse rightIndex < 1 OrElse rightIndex > count Then Throw New ArgumentOutOfRangeException("index")

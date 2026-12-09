@@ -19,6 +19,7 @@ Namespace IndependentDismGui
     Friend Module WimNativeStreamWorker
         Friend Const WorkerArgument As String = "--internal-wim-stream"
         Friend Const BatchArgument As String = "--internal-wim-stream-batch"
+        Friend Const DirectoryArgument As String = "--internal-wim-directory"
         Friend Const MaxRequests As Integer = 200
         Private Const MaxEncodedPathLength As Integer = 262144
 
@@ -51,12 +52,16 @@ Namespace IndependentDismGui
             If args.Length = 0 Then Return False
             Dim isSingle = String.Equals(args(0), WorkerArgument, StringComparison.Ordinal)
             Dim batch = String.Equals(args(0), BatchArgument, StringComparison.Ordinal)
-            If Not isSingle AndAlso Not batch Then Return False
+            Dim directory = String.Equals(args(0), DirectoryArgument, StringComparison.Ordinal)
+            If Not isSingle AndAlso Not batch AndAlso Not directory Then Return False
             Environment.ExitCode = 1
             Try
                 If isSingle Then
                     If args.Length <> 4 Then Throw New ArgumentException("Invalid native worker arguments.")
                     WimLibBridge.StreamDefaultFile(args(1), ParseIndex(args(2)), args(3))
+                ElseIf directory Then
+                    If args.Length <> 3 Then Throw New ArgumentException("Invalid directory worker arguments.")
+                    WimLibBridge.ServeDirectorySession(args(1), ParseIndex(args(2)))
                 Else
                     If args.Length <> 2 Then Throw New ArgumentException("Invalid batch worker arguments.")
                     WimLibBridge.StreamDefaultFiles(args(1), ReadManifest())
