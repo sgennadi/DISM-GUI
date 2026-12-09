@@ -39,8 +39,8 @@ Namespace IndependentDismGui
             Dim absoluteImage = Path.GetFullPath(image)
             Dim executable = Environment.ProcessPath
             If String.IsNullOrEmpty(executable) OrElse Not File.Exists(executable) OrElse String.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase) Then Throw New InvalidOperationException("Run the published application executable to use native streaming.")
-            Using guard As New FileStream(absoluteImage, FileMode.Open, FileAccess.Read, FileShare.Read)
-                Dim count = WimLibBridge.ReadImageCount(guard)
+            Using guard As New WimReadArchive(absoluteImage)
+                Dim count = guard.ImageCount
                 Dim utf8 As New UTF8Encoding(False, True)
                 Dim manifest As New StringBuilder()
                 manifest.AppendLine(requests.Count.ToString(CultureInfo.InvariantCulture))
