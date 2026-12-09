@@ -6,6 +6,7 @@ Namespace IndependentDismGui
         <STAThread>
         Sub Main(args As String())
             If WimNativeStreamWorker.TryRun(args) Then Return
+            If DismNativeInventory.TryRun(args) Then Return
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2)
             Application.EnableVisualStyles()
             Application.SetCompatibleTextRenderingDefault(False)
