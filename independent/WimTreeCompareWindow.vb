@@ -15,7 +15,8 @@ Namespace IndependentDismGui
         Private ReadOnly leftIndex As Integer
         Private ReadOnly rightIndex As Integer
         Private ReadOnly scanButton As New Button() With {.Text = "Compare", .AutoSize = True}
-        Private ReadOnly cancelButton As New Button() With {.Text = "Cancel scan", .AutoSize = True, .Enabled = False}
+        Private ReadOnly cancelOperationButton As New Button() With {.Text = "Cancel scan", .AutoSize = True, .Enabled = False}
+        Private ReadOnly batchButton As New Button() With {.Text = "SHA-256 selected", .AutoSize = True, .Enabled = False}
         Private ReadOnly exportButton As New Button() With {.Text = "Export CSV", .AutoSize = True, .Enabled = False}
         Private ReadOnly recursiveBox As New CheckBox() With {.Text = "Include subfolders", .Checked = True, .AutoSize = True}
         Private ReadOnly filterBox As New ComboBox() With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
@@ -49,7 +50,8 @@ Namespace IndependentDismGui
             Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
             commands.Controls.Add(recursiveBox)
             commands.Controls.Add(scanButton)
-            commands.Controls.Add(cancelButton)
+            commands.Controls.Add(cancelOperationButton)
+            commands.Controls.Add(batchButton)
             commands.Controls.Add(exportButton)
             layout.Controls.Add(commands, 0, 1)
             Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}
@@ -77,8 +79,10 @@ Namespace IndependentDismGui
             status.Text = "Select Compare. File hashes and file data are not verified."
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
             AddHandler scanButton.Click, AddressOf StartScan
-            AddHandler cancelButton.Click, Sub(sender, e) RequestCancellation()
+            AddHandler cancelOperationButton.Click, Sub(sender, e) RequestCancellation()
             AddHandler exportButton.Click, AddressOf ExportCsv
+            AddHandler batchButton.Click, AddressOf StartBatch
+            AddHandler grid.SelectionChanged, Sub(sender, e) UpdateBatchButton()
             AddHandler filterBox.SelectedIndexChanged, Sub(sender, e) ApplyFilter()
             AddHandler searchBox.TextChanged, Sub(sender, e)
                                                   debounce.Stop()
@@ -97,12 +101,13 @@ Namespace IndependentDismGui
             scanCancellation = tokenSource
             Dim recursive = recursiveBox.Checked
             scanResult = Nothing
+            batchButton.Enabled = False
             visibleRows.Clear()
             grid.RowCount = 0
             scanButton.Enabled = False
             recursiveBox.Enabled = False
             exportButton.Enabled = False
-            cancelButton.Enabled = True
+            cancelOperationButton.Enabled = True
             status.Text = "Reading both indexes..."
             Try
                 Dim result = Await Task.Run(Function() WimLibBridge.CompareTrees(sourcePath, leftIndex, rightIndex, recursive, tokenSource.Token))
@@ -121,8 +126,9 @@ Namespace IndependentDismGui
                 If Not IsDisposed AndAlso Not Disposing Then
                     scanButton.Enabled = True
                     recursiveBox.Enabled = True
-                    cancelButton.Enabled = False
+                    cancelOperationButton.Enabled = False
                     exportButton.Enabled = scanResult IsNot Nothing
+                    UpdateBatchButton()
                 End If
             End Try
         End Sub
@@ -130,8 +136,8 @@ Namespace IndependentDismGui
         Private Sub RequestCancellation()
             If scanCancellation Is Nothing Then Return
             scanCancellation.Cancel()
-            cancelButton.Enabled = False
-            status.Text = "Cancelling native scan..."
+            cancelOperationButton.Enabled = False
+            status.Text = "Cancelling operation..."
         End Sub
 
         Private Sub HandleClosing(sender As Object, e As FormClosingEventArgs)
@@ -167,8 +173,88 @@ Namespace IndependentDismGui
             visibleRows = rows
             grid.RowCount = rows.Count
             grid.Invalidate()
+            UpdateBatchButton()
             Dim isPartial = scanResult.LeftTruncated OrElse scanResult.RightTruncated
             status.Text = If(isPartial, "PARTIAL: entry limit reached. ", "") & If(scannedRecursive, "Tree: ", "Root only: ") & rows.Count & "/" & scanResult.Rows.Count & " shown; " & confirmed & " differences; " & unknown & " unknown. Stored SHA-1 is metadata only; file bytes have not been verified."
+        End Sub
+
+        Private Sub UpdateBatchButton()
+            batchButton.Enabled = scanCancellation Is Nothing AndAlso scanResult IsNot Nothing AndAlso grid.SelectedRows.Count > 0 AndAlso grid.SelectedRows.Count <= WimBatchHash.MaxRows
+        End Sub
+
+        Private Async Sub StartBatch(sender As Object, e As EventArgs)
+            If scanCancellation IsNot Nothing OrElse scanResult Is Nothing Then Return
+            Dim selected As New List(Of WimTreeRow)()
+            For Each row As DataGridViewRow In grid.SelectedRows
+                If row.Index >= 0 AndAlso row.Index < visibleRows.Count Then selected.Add(visibleRows(row.Index))
+            Next
+            If selected.Count = 0 OrElse selected.Count > WimBatchHash.MaxRows Then Return
+            selected.Sort(Function(a, b) StringComparer.Ordinal.Compare(a.Path, b.Path))
+            Dim tokenSource As New CancellationTokenSource()
+            scanCancellation = tokenSource
+            scanButton.Enabled = False
+            batchButton.Enabled = False
+            recursiveBox.Enabled = False
+            exportButton.Enabled = False
+            cancelOperationButton.Enabled = True
+            grid.Enabled = False
+            searchBox.Enabled = False
+            filterBox.Enabled = False
+            debounce.Stop()
+            status.Text = "Refreshing source mappings for selected files..."
+            Dim result As WimBatchHashResult = Nothing
+            Dim reportProgress As New Progress(Of Integer)(Sub(done)
+                                                               If scanCancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then status.Text = "SHA-256: " & done & "/" & selected.Count
+                                                           End Sub)
+            Try
+                result = Await WimBatchHash.CompareAsync(sourcePath, leftIndex, rightIndex, selected, scannedRecursive, reportProgress, tokenSource.Token)
+                tokenSource.Token.ThrowIfCancellationRequested()
+                status.Text = "SHA-256 batch finished. " & result.ResourcesRead & " resources read; " & result.CacheHits & " reused."
+            Catch ex As OperationCanceledException
+                result = Nothing
+                status.Text = "SHA-256 cancelled. Incomplete batch discarded."
+            Catch ex As Exception
+                result = Nothing
+                status.Text = "SHA-256 batch failed: " & ex.Message
+            Finally
+                scanCancellation = Nothing
+                tokenSource.Dispose()
+                scanButton.Enabled = True
+                recursiveBox.Enabled = True
+                exportButton.Enabled = scanResult IsNot Nothing
+                cancelOperationButton.Enabled = False
+                grid.Enabled = True
+                searchBox.Enabled = True
+                filterBox.Enabled = True
+                UpdateBatchButton()
+            End Try
+            If result IsNot Nothing Then ShowBatchReport(result)
+        End Sub
+
+        Private Sub ShowBatchReport(result As WimBatchHashResult)
+            Using dialog As New Form() With {.Text = "WIM 360 - Selected SHA-256 results", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(1200, 620), .MinimumSize = New Size(700, 400)}
+                Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(12)}
+                layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+                layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+                layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+                Dim caption As New Label() With {.AutoSize = True, .Text = result.Rows.Count & " selected paths; " & result.ResourcesRead & " resources read; " & result.CacheHits & " cache hits. Default data streams only. Select cells to copy."}
+                Dim report As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText}
+                report.Columns.Add("Path", "Image path")
+                report.Columns.Add("LeftHash", "Index " & leftIndex & " SHA-256")
+                report.Columns.Add("RightHash", "Index " & rightIndex & " SHA-256")
+                report.Columns.Add("Result", "Default stream result")
+                For Each item In result.Rows
+                    report.Rows.Add(item.Path, item.LeftHash, item.RightHash, item.Result)
+                Next
+                Dim closeButton As New Button() With {.Text = "Close", .AutoSize = True, .Anchor = AnchorStyles.Right, .DialogResult = DialogResult.OK}
+                layout.Controls.Add(caption, 0, 0)
+                layout.Controls.Add(report, 0, 1)
+                layout.Controls.Add(closeButton, 0, 2)
+                dialog.Controls.Add(layout)
+                dialog.AcceptButton = closeButton
+                dialog.CancelButton = closeButton
+                dialog.ShowDialog(Me)
+            End Using
         End Sub
 
         Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
