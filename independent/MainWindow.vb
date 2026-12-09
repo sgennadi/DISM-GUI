@@ -85,6 +85,8 @@ Namespace IndependentDismGui
             inspectButton.Enabled = False
             mountsButton.Enabled = False
             engine.Enabled = False
+            browseButton.Enabled = False
+            imagePath.ReadOnly = True
             status.Text = "Inspecting image..."
             Try
                 Dim result = Await Task.Run(Function() InspectWithEngine(selected, mode))
@@ -97,6 +99,8 @@ Namespace IndependentDismGui
                 inspectButton.Enabled = True
                 mountsButton.Enabled = True
                 engine.Enabled = True
+                browseButton.Enabled = True
+                imagePath.ReadOnly = False
             End Try
         End Sub
 
@@ -118,14 +122,14 @@ Namespace IndependentDismGui
 
         Private Shared Function InspectWithEngine(image As String, mode As String) As String
             ' Native preview enumerates names and descriptions; DISM provides full metadata.
-            ' Auto uses native index enumeration with explicit DISM fallback.
+            ' Auto supplements native enumeration with DISM inventory until metadata parity.
             If mode = "wimlib (preview)" Then
                 Return "Engine: wimlib (index names and descriptions)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
             End If
             If mode = "Auto" Then
                 Try
                     Dim native = WimLibBridge.ReadMetadata(image)
-                    Return "Engine: wimlib (index names and descriptions)" & Environment.NewLine & native
+                    Return "Engine: wimlib + DISM (complete inventory)" & Environment.NewLine & native & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
                 Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException
                     Return "Engine: DISM (fallback)" & Environment.NewLine & "Native engine unavailable: " & ex.Message & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
                 End Try
