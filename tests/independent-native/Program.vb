@@ -173,6 +173,11 @@ Namespace NativeSmoke
             Require(WimLibBridge.VerifyIntegrity(image, CancellationToken.None) = 2, "native full verification")
             Require(before = Digest(image), "source remains unchanged")
             TestSplit(image, args(2))
+            If String.Equals(Environment.GetEnvironmentVariable("TARGET_ARCH"), "x64", StringComparison.OrdinalIgnoreCase) Then
+                DismMountSmoke.Run(image)
+            Else
+                Console.WriteLine("NOT RUN: privileged mount lifecycle test is restricted to the x64 Windows runner.")
+            End If
             Dim rejected As Boolean = False
             Try
                 WimLibBridge.VerifyIntegrity(args(1), CancellationToken.None)
