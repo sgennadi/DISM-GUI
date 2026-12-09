@@ -1,0 +1,256 @@
+Option Strict On
+Imports System
+Imports System.Collections.Generic
+Imports System.IO
+Imports System.Linq
+Imports System.Runtime.InteropServices
+Imports System.Security.Principal
+
+Namespace IndependentDismGui
+    Friend NotInheritable Class DismMountRecord
+        Public ReadOnly Property MountPath As String
+        Public ReadOnly Property ImagePath As String
+        Public ReadOnly Property ImageIndex As UInteger
+        Public ReadOnly Property Mode As Integer
+        Public ReadOnly Property Status As Integer
+
+        Public Sub New(mount As String, image As String, index As UInteger, mode As Integer, status As Integer)
+            MountPath = mount
+            ImagePath = image
+            ImageIndex = index
+            Me.Mode = mode
+            Me.Status = status
+        End Sub
+
+        Public ReadOnly Property ModeText As String
+            Get
+                Select Case Mode
+                    Case 0 : Return "Read/write"
+                    Case 1 : Return "Read-only"
+                    Case Else : Return "Unknown (" & Mode & ")"
+                End Select
+            End Get
+        End Property
+
+        Public ReadOnly Property StatusText As String
+            Get
+                Select Case Status
+                    Case 0 : Return "OK"
+                    Case 1 : Return "Needs remount"
+                    Case 2 : Return "Invalid"
+                    Case Else : Return "Unknown (" & Status & ")"
+                End Select
+            End Get
+        End Property
+    End Class
+
+    Friend Enum DismMountAction
+        SaveChanges
+        SaveAndUnmount
+        DiscardAndUnmount
+        Remount
+    End Enum
+
+    Partial Friend NotInheritable Class DismNativeInventory
+        Private Shared ReadOnly LifecycleGate As New Object()
+        Private Const MountReadOnly As UInteger = 1UI
+        Private Const MountOptimize As UInteger = 2UI
+        Private Const MountCheckIntegrity As UInteger = 4UI
+        Private Const CommitFlag As UInteger = 0UI
+        Private Const DiscardFlag As UInteger = 1UI
+
+        <UnmanagedFunctionPointer(CallingConvention.Winapi)>
+        Private Delegate Sub DismProgress(current As UInteger, total As UInteger, userData As IntPtr)
+
+        <DllImport("DismApi.dll", CharSet:=CharSet.Unicode, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function DismMountImage(image As String, mount As String, index As UInteger, imageName As String, identifier As Integer, flags As UInteger, cancelEvent As IntPtr, progress As DismProgress, userData As IntPtr) As Integer
+        End Function
+        <DllImport("DismApi.dll", CharSet:=CharSet.Unicode, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function DismUnmountImage(mount As String, flags As UInteger, cancelEvent As IntPtr, progress As DismProgress, userData As IntPtr) As Integer
+        End Function
+        <DllImport("DismApi.dll", CharSet:=CharSet.Unicode, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function DismRemountImage(mount As String) As Integer
+        End Function
+        <DllImport("DismApi.dll", CharSet:=CharSet.Unicode, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function DismOpenSession(imagePath As String, windowsDirectory As String, systemDrive As String, ByRef session As UInteger) As Integer
+        End Function
+        <DllImport("DismApi.dll", ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function DismCloseSession(session As UInteger) As Integer
+        End Function
+        <DllImport("DismApi.dll", ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function DismCommitImage(session As UInteger, flags As UInteger, cancelEvent As IntPtr, progress As DismProgress, userData As IntPtr) As Integer
+        End Function
+
+        Public Shared Function IsAdministrator() As Boolean
+            Using identity = WindowsIdentity.GetCurrent()
+                Return New WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)
+            End Using
+        End Function
+
+        Private Shared Sub RequireAdministrator()
+            If Not IsAdministrator() Then Throw New UnauthorizedAccessException("Run DISM GUI as administrator to manage mounts.")
+        End Sub
+
+        Private Shared Function WithLifecycle(Of T)(operation As Func(Of T)) As T
+            SyncLock LifecycleGate
+                Check(DismInitialize(1, Nothing, Nothing), "DismInitialize", False)
+                Dim completed As Boolean = False
+                Try
+                    Dim result = operation()
+                    completed = True
+                    Return result
+                Finally
+                    Dim hr = DismShutdown()
+                    If completed Then Check(hr, "DismShutdown; refresh mount state before retrying", False)
+                End Try
+            End SyncLock
+        End Function
+
+        Private Shared Function LoadMountRecords() As IReadOnlyList(Of DismMountRecord)
+            Dim data As IntPtr
+            Dim count As UInteger
+            Try
+                Check(DismGetMountedImageInfo(data, count), "DismGetMountedImageInfo")
+                ValidateArray(data, count)
+                Dim records As New List(Of DismMountRecord)(CInt(count))
+                For i As Integer = 0 To CInt(count) - 1
+                    Dim item = Marshal.PtrToStructure(Of MountedInfo)(IntPtr.Add(data, i * Marshal.SizeOf(Of MountedInfo)()))
+                    records.Add(New DismMountRecord(Value(item.MountPath), Value(item.ImageFilePath), item.ImageIndex, item.MountMode, item.MountStatus))
+                Next
+                Return records.AsReadOnly()
+            Finally
+                If data <> IntPtr.Zero Then DismDelete(data)
+            End Try
+        End Function
+
+        Public Shared Function GetMountRecords() As IReadOnlyList(Of DismMountRecord)
+            Return WithLifecycle(Function() LoadMountRecords())
+        End Function
+
+        Private Shared Function LocalPath(value As String) As String
+            If String.IsNullOrWhiteSpace(value) OrElse Not Path.IsPathFullyQualified(value) OrElse value.StartsWith("\\", StringComparison.Ordinal) Then Throw New ArgumentException("Use an absolute local drive path.")
+            Dim full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value))
+            If full.Length < 3 OrElse full(1) <> ":"c OrElse full(2) <> "\"c OrElse full.IndexOf(":"c, 2) >= 0 Then Throw New ArgumentException("Invalid local drive path.")
+            Dim drive As New DriveInfo(Path.GetPathRoot(full))
+            If drive.DriveType <> DriveType.Fixed Then Throw New IOException("Only local fixed drives are supported by Mount Manager.")
+            Return full
+        End Function
+
+        Private Shared Sub RejectReparseAncestors(directory As DirectoryInfo)
+            While directory IsNot Nothing
+                If (directory.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("A reparse point is not allowed in the new mount/source path: " & directory.FullName)
+                directory = directory.Parent
+            End While
+        End Sub
+
+        Private Shared Function EqualPath(left As String, right As String) As Boolean
+            Return String.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(left)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(right)), StringComparison.OrdinalIgnoreCase)
+        End Function
+
+        Private Shared Function Overlaps(left As String, right As String) As Boolean
+            Dim a = Path.TrimEndingDirectorySeparator(Path.GetFullPath(left))
+            Dim b = Path.TrimEndingDirectorySeparator(Path.GetFullPath(right))
+            Return EqualPath(a, b) OrElse a.StartsWith(b & "\", StringComparison.OrdinalIgnoreCase) OrElse b.StartsWith(a & "\", StringComparison.OrdinalIgnoreCase)
+        End Function
+
+        Private Shared Function MatchMount(records As IReadOnlyList(Of DismMountRecord), expected As DismMountRecord) As DismMountRecord
+            If expected Is Nothing Then Throw New ArgumentNullException(NameOf(expected))
+            Dim matches = records.Where(Function(item) EqualPath(item.MountPath, expected.MountPath)).ToArray()
+            If matches.Length <> 1 Then Throw New IOException("The selected mount no longer exists or is ambiguous. Refresh the inventory.")
+            Dim current = matches(0)
+            If Not EqualPath(current.ImagePath, expected.ImagePath) OrElse current.ImageIndex <> expected.ImageIndex OrElse current.Mode <> expected.Mode OrElse current.Status <> expected.Status Then
+                Throw New IOException("The selected mount changed. Refresh and select it again.")
+            End If
+            Return current
+        End Function
+
+        Private Shared Function MakeProgress(report As IProgress(Of Integer)) As DismProgress
+            Return Sub(current, total, userData)
+                       If report Is Nothing OrElse total = 0UI Then Return
+                       Try
+                           report.Report(CInt(Math.Min(100.0, Math.Floor(CDbl(current) * 100.0 / CDbl(total)))))
+                       Catch
+                           ' Never propagate a managed callback exception into DISM.
+                       End Try
+                   End Sub
+        End Function
+
+        Public Shared Function MountWim(image As String, index As Integer, mount As String, Optional isReadOnly As Boolean = True, Optional optimize As Boolean = False, Optional checkIntegrity As Boolean = True, Optional report As IProgress(Of Integer) = Nothing) As IReadOnlyList(Of DismMountRecord)
+            RequireAdministrator()
+            Return WithLifecycle(Function()
+                                     Dim source = LocalPath(image)
+                                     Dim target = LocalPath(mount)
+                                     If Not String.Equals(Path.GetExtension(source), ".wim", StringComparison.OrdinalIgnoreCase) OrElse Not File.Exists(source) Then Throw New IOException("Select an existing standalone WIM file.")
+                                     If Not Directory.Exists(target) OrElse EqualPath(target, Path.GetPathRoot(target)) Then Throw New IOException("Select an existing non-root mount directory.")
+                                     If Not String.Equals(New DriveInfo(Path.GetPathRoot(target)).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("The mount directory must be on NTFS.")
+                                     RejectReparseAncestors(New DirectoryInfo(target))
+                                     RejectReparseAncestors(New FileInfo(source).Directory)
+                                     Dim attributes = File.GetAttributes(source)
+                                     If (attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("The source WIM cannot be a reparse point.")
+                                     If Not isReadOnly AndAlso (attributes And FileAttributes.ReadOnly) <> 0 Then Throw New IOException("The WIM is marked read-only.")
+                                     If Directory.EnumerateFileSystemEntries(target).Any() Then Throw New IOException("The mount directory must be empty.")
+                                     If Overlaps(source, target) Then Throw New IOException("The source must not be inside the mount directory.")
+                                     For Each existing In LoadMountRecords()
+                                         If Overlaps(existing.MountPath, target) OrElse Overlaps(existing.MountPath, source) Then Throw New IOException("The source or destination overlaps an existing DISM mount.")
+                                         If EqualPath(existing.ImagePath, source) AndAlso (Not isReadOnly OrElse existing.Mode <> 1) Then Throw New IOException("The source WIM already has a mount with potentially conflicting write access.")
+                                     Next
+                                     Using archive As New WimReadArchive(source)
+                                         If archive.Paths.Count <> 1 OrElse index < 1 OrElse index > archive.ImageCount Then Throw New ArgumentOutOfRangeException(NameOf(index), "Invalid standalone WIM index.")
+                                     End Using
+                                     Dim flags As UInteger = If(isReadOnly, MountReadOnly, 0UI) Or If(optimize, MountOptimize, 0UI) Or If(checkIntegrity, MountCheckIntegrity, 0UI)
+                                     Dim callback = MakeProgress(report)
+                                     Dim hr = DismMountImage(source, target, CUInt(index), Nothing, 0, flags, IntPtr.Zero, callback, IntPtr.Zero)
+                                     GC.KeepAlive(callback)
+                                     Check(hr, "DismMountImage")
+                                     Dim records = LoadMountRecords()
+                                     If Not records.Any(Function(item) EqualPath(item.MountPath, target) AndAlso EqualPath(item.ImagePath, source) AndAlso item.ImageIndex = CUInt(index) AndAlso item.Mode = If(isReadOnly, 1, 0) AndAlso item.Status = 0) Then Throw New IOException("Mount returned success, but the expected mount state could not be verified. Refresh the inventory.")
+                                     Return records
+                                 End Function)
+        End Function
+
+        Public Shared Function ChangeMount(expected As DismMountRecord, action As DismMountAction, Optional report As IProgress(Of Integer) = Nothing) As IReadOnlyList(Of DismMountRecord)
+            RequireAdministrator()
+            Return WithLifecycle(Function()
+                                     Dim current = MatchMount(LoadMountRecords(), expected)
+                                     Dim target = LocalPath(current.MountPath)
+                                     If Not String.Equals(Path.GetExtension(current.ImagePath), ".wim", StringComparison.OrdinalIgnoreCase) Then Throw New NotSupportedException("This Mount Manager currently manages WIM mounts only.")
+                                     LocalPath(current.ImagePath)
+                                     If current.Mode <> 0 AndAlso current.Mode <> 1 Then Throw New IOException("Unknown mount access mode.")
+                                     Dim callback = MakeProgress(report)
+                                     Select Case action
+                                         Case DismMountAction.Remount
+                                             If current.Status <> 1 Then Throw New IOException("Remount is available only for images that need remount.")
+                                             Check(DismRemountImage(target), "DismRemountImage")
+                                         Case DismMountAction.SaveChanges
+                                             If current.Status <> 0 OrElse current.Mode <> 0 Then Throw New IOException("Commit requires a healthy read/write mount.")
+                                             Dim session As UInteger
+                                             Check(DismOpenSession(target, Nothing, Nothing, session), "DismOpenSession")
+                                             Dim saved As Boolean = False
+                                             Try
+                                                 Check(DismCommitImage(session, CommitFlag, IntPtr.Zero, callback, IntPtr.Zero), "DismCommitImage")
+                                                 saved = True
+                                             Finally
+                                                 Dim closeResult = DismCloseSession(session)
+                                                 If saved Then Check(closeResult, "DismCloseSession after commit")
+                                             End Try
+                                         Case DismMountAction.SaveAndUnmount, DismMountAction.DiscardAndUnmount
+                                             If current.Status <> 0 Then Throw New IOException("Only healthy mounts can be unmounted here. Refresh or remount first.")
+                                             If action = DismMountAction.SaveAndUnmount AndAlso current.Mode <> 0 Then Throw New IOException("Read-only mounts must be closed without commit.")
+                                             Dim flags = If(action = DismMountAction.SaveAndUnmount, CommitFlag, DiscardFlag)
+                                             Check(DismUnmountImage(target, flags, IntPtr.Zero, callback, IntPtr.Zero), "DismUnmountImage")
+                                         Case Else
+                                             Throw New ArgumentOutOfRangeException(NameOf(action))
+                                     End Select
+                                     GC.KeepAlive(callback)
+                                     Dim records = LoadMountRecords()
+                                     Dim remaining = records.Where(Function(item) EqualPath(item.MountPath, target)).ToArray()
+                                     If action = DismMountAction.SaveAndUnmount OrElse action = DismMountAction.DiscardAndUnmount Then
+                                         If remaining.Length <> 0 Then Throw New IOException("Unmount returned success, but the mount is still registered. Refresh before any retry.")
+                                     Else
+                                         If remaining.Length <> 1 OrElse remaining(0).Status <> 0 OrElse remaining(0).ImageIndex <> current.ImageIndex OrElse remaining(0).Mode <> current.Mode OrElse Not EqualPath(remaining(0).ImagePath, current.ImagePath) Then Throw New IOException("The resulting mount state could not be verified. Refresh before any retry.")
+                                     End If
+                                     Return records
+                                 End Function)
+        End Function
+    End Class
+End Namespace
