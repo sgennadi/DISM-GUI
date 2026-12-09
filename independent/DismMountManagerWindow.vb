@@ -3,6 +3,7 @@ Imports System
 Imports System.Collections.Generic
 Imports System.Drawing
 Imports System.IO
+Imports System.Linq
 Imports System.Threading.Tasks
 Imports System.Windows.Forms
 
@@ -24,9 +25,11 @@ Namespace IndependentDismGui
         Private ReadOnly unmountButton As New Button() With {.Text = "Commit & unmount", .AutoSize = True}
         Private ReadOnly discardButton As New Button() With {.Text = "Unmount", .AutoSize = True}
         Private ReadOnly remountButton As New Button() With {.Text = "Remount", .AutoSize = True}
+        Private ReadOnly cleanupButton As New Button() With {.Text = "Cleanup invalid mounts", .AutoSize = True}
         Private ReadOnly progressBar As New ProgressBar() With {.Dock = DockStyle.Fill, .Visible = False}
         Private ReadOnly status As New Label() With {.AutoSize = True, .Dock = DockStyle.Fill}
         Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .MultiSelect = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
+        Private currentRecords As IReadOnlyList(Of DismMountRecord) = Array.Empty(Of DismMountRecord)()
         Private busy As Boolean
         Private ReadOnly administrator As Boolean
 
@@ -62,12 +65,13 @@ Namespace IndependentDismGui
             grid.Columns.Add("ImageIndex", "Index")
             grid.Columns.Add("Mode", "Access")
             grid.Columns.Add("Status", "State")
+            grid.Columns.Add("Recovery", "Recovery")
             grid.Columns(0).FillWeight = 145
             grid.Columns(1).FillWeight = 155
             grid.Columns(2).FillWeight = 35
             layout.Controls.Add(grid, 0, 3)
             Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
-            For Each button In New Button() {refreshButton, saveButton, unmountButton, discardButton, remountButton}
+            For Each button In New Button() {refreshButton, saveButton, unmountButton, discardButton, remountButton, cleanupButton}
                 actions.Controls.Add(button)
             Next
             layout.Controls.Add(actions, 0, 4)
@@ -93,6 +97,7 @@ Namespace IndependentDismGui
             AddHandler remountButton.Click, Async Sub(sender, e)
                                                 Await ChangeAsync(DismMountAction.Remount)
                                             End Sub
+            AddHandler cleanupButton.Click, AddressOf CleanupAsync
             AddHandler Shown, Async Sub(sender, e)
                                   Await RefreshAsync()
                               End Sub
@@ -154,16 +159,18 @@ Namespace IndependentDismGui
             discardButton.Enabled = healthy AndAlso (selected.Mode = 0 OrElse selected.Mode = 1)
             discardButton.Text = If(selected IsNot Nothing AndAlso selected.Mode = 0, "Discard & unmount", "Unmount")
             remountButton.Enabled = supported AndAlso selected.Status = 1
+            cleanupButton.Enabled = canManage AndAlso DismRecoveryPolicy.CanCleanup(currentRecords)
         End Sub
 
         Private Sub Render(records As IReadOnlyList(Of DismMountRecord))
+            currentRecords = records
             grid.Rows.Clear()
             For Each item In records
-                Dim row = grid.Rows.Add(item.MountPath, item.ImagePath, item.ImageIndex, item.ModeText, item.StatusText)
+                Dim row = grid.Rows.Add(item.MountPath, item.ImagePath, item.ImageIndex, item.ModeText, item.StatusText, DismRecoveryPolicy.Recommendation(item))
                 grid.Rows(row).Tag = item
             Next
             grid.ClearSelection()
-            status.Text = records.Count & " registered mounts. " & If(administrator, "Native DISM API.", "Read-only inventory. Run as administrator to change mounts.")
+            status.Text = records.Count & " mounts; " & records.Where(Function(item) item.Status = 1).Count() & " need remount; " & records.Where(Function(item) item.Status = 2).Count() & " invalid. " & If(administrator, "Native DISM API.", "Run as administrator to change mounts.")
         End Sub
 
         Private Async Function RefreshAsync() As Task
@@ -174,6 +181,7 @@ Namespace IndependentDismGui
                 status.Text = "Reading mounted images..."
                 Render(Await Task.Run(Function() DismNativeInventory.GetMountRecords()))
             Catch ex As Exception
+                currentRecords = Array.Empty(Of DismMountRecord)()
                 grid.Rows.Clear()
                 status.Text = "Inventory failed: " & ex.Message
             Finally
@@ -197,10 +205,12 @@ Namespace IndependentDismGui
                 status.Text = caption & " completed. " & status.Text
             Catch ex As Exception
                 Dim detail = ex.Message
+                currentRecords = Array.Empty(Of DismMountRecord)()
                 grid.Rows.Clear()
                 Try
                     Render(Await Task.Run(Function() DismNativeInventory.GetMountRecords()))
                 Catch
+                    currentRecords = Array.Empty(Of DismMountRecord)()
                     grid.Rows.Clear()
                 End Try
                 status.Text = caption & " failed or could not be verified. Refresh before retrying."
@@ -211,6 +221,34 @@ Namespace IndependentDismGui
                 UpdateActions()
             End Try
         End Function
+
+        Private Async Sub CleanupAsync(sender As Object, e As EventArgs)
+            If busy OrElse Not administrator OrElse Not DismRecoveryPolicy.CanCleanup(currentRecords) Then Return
+            Dim snapshot = currentRecords.ToArray()
+            Dim lines = snapshot.Select(Function(item) item.MountPath & " | " & item.ImagePath & " | Index " & item.ImageIndex)
+            Dim warning = "Machine-wide cleanup. DISM may discard unrecoverable mount state and unsaved changes. This is not a repair or commit operation." & Environment.NewLine & Environment.NewLine & String.Join(Environment.NewLine, lines)
+            Using review As New Form() With {.Text = "Review invalid mount cleanup", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(840, 480), .MinimumSize = New Size(540, 320)}
+                Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(12)}
+                layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+                layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+                layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+                Dim details As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False, .Text = warning}
+                Dim acknowledge As New CheckBox() With {.Text = "I understand cleanup is machine-wide and may lose unsaved changes.", .AutoSize = True}
+                Dim buttons As New FlowLayoutPanel() With {.AutoSize = True, .Dock = DockStyle.Fill, .FlowDirection = FlowDirection.RightToLeft}
+                Dim cancel As New Button() With {.Text = "Cancel", .AutoSize = True, .DialogResult = DialogResult.Cancel}
+                Dim confirm As New Button() With {.Text = "Run cleanup", .AutoSize = True, .DialogResult = DialogResult.OK, .Enabled = False}
+                AddHandler acknowledge.CheckedChanged, Sub(s, ev) confirm.Enabled = acknowledge.Checked
+                buttons.Controls.Add(cancel)
+                buttons.Controls.Add(confirm)
+                layout.Controls.Add(details, 0, 0)
+                layout.Controls.Add(acknowledge, 0, 1)
+                layout.Controls.Add(buttons, 0, 2)
+                review.Controls.Add(layout)
+                review.CancelButton = cancel
+                If review.ShowDialog(Me) <> DialogResult.OK OrElse Not acknowledge.Checked Then Return
+            End Using
+            Await ExecuteAsync(Function(report) DismNativeInventory.CleanupInvalidMounts(snapshot), "Cleanup invalid mounts")
+        End Sub
 
         Private Async Sub StartMount(sender As Object, e As EventArgs)
             Dim image = sourceBox.Text.Trim()
