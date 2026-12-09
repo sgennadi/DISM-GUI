@@ -121,16 +121,16 @@ Namespace IndependentDismGui
         End Sub
 
         Private Shared Function InspectWithEngine(image As String, mode As String) As String
-            ' Native preview enumerates names and descriptions; DISM provides full metadata.
-            ' Auto supplements native enumeration with DISM inventory until metadata parity.
+            ' Native preview reads per-index XML metadata; DISM remains the complementary inventory.
+            ' Auto keeps the existing DISM inventory until native runtime parity is validated.
             If mode = "wimlib (preview)" Then
-                Return "Engine: wimlib (index names and descriptions)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
+                Return "Engine: wimlib (image XML metadata)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
             End If
             If mode = "Auto" Then
                 Try
                     Dim native = WimLibBridge.ReadMetadata(image)
                     Return "Engine: wimlib + DISM (complete inventory)" & Environment.NewLine & native & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
-                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException
+                Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException
                     Return "Engine: DISM (fallback)" & Environment.NewLine & "Native engine unavailable: " & ex.Message & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
                 End Try
             End If
