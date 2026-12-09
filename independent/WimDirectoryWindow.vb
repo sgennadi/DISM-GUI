@@ -1,6 +1,7 @@
 Option Strict On
 Imports System
 Imports System.Drawing
+Imports System.Threading
 Imports System.Threading.Tasks
 Imports System.Windows.Forms
 
@@ -13,6 +14,9 @@ Namespace IndependentDismGui
         Private currentPath As String = "\"
         Private currentListing As WimDirectoryListing
         Private busy As Boolean
+        Private hashCancellation As CancellationTokenSource
+        Private ReadOnly hashButton As New Button() With {.Text = "SHA-256 selected", .AutoSize = True}
+        Private ReadOnly hashOutput As New TextBox() With {.ReadOnly = True, .Dock = DockStyle.Fill, .PlaceholderText = "Default-stream SHA-256"}
         Private ReadOnly upButton As New Button() With {.Text = "Up", .AutoSize = True}
         Private ReadOnly reloadButton As New Button() With {.Text = "Refresh", .AutoSize = True}
         Private ReadOnly address As New TextBox() With {.ReadOnly = True, .Dock = DockStyle.Fill}
@@ -28,18 +32,21 @@ Namespace IndependentDismGui
             MinimumSize = New Size(650, 420)
             StartPosition = FormStartPosition.CenterParent
             AutoScaleMode = AutoScaleMode.Dpi
-            Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 4, .Padding = New Padding(12)}
+            Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(12)}
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            Dim toolbar As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3}
+            root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            Dim toolbar As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
             toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
             toolbar.Controls.Add(upButton, 0, 0)
             toolbar.Controls.Add(reloadButton, 1, 0)
+            toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             toolbar.Controls.Add(address, 2, 0)
+            toolbar.Controls.Add(hashButton, 3, 0)
             root.Controls.Add(toolbar, 0, 0)
             root.Controls.Add(searchBox, 0, 1)
             grid.Columns.Add("Name", "Name")
@@ -47,7 +54,8 @@ Namespace IndependentDismGui
             grid.Columns(0).FillWeight = 75
             grid.Columns(1).FillWeight = 25
             root.Controls.Add(grid, 0, 2)
-            root.Controls.Add(status, 0, 3)
+            root.Controls.Add(hashOutput, 0, 3)
+            root.Controls.Add(status, 0, 4)
             Me.Controls.Add(root)
             AddHandler Shown, Async Sub(sender, e)
                                   Await NavigateAsync("\")
@@ -61,6 +69,13 @@ Namespace IndependentDismGui
                                            End Sub
             AddHandler searchBox.TextChanged, Sub(sender, e) RenderListing()
             AddHandler grid.CellDoubleClick, AddressOf OpenDirectory
+            AddHandler hashButton.Click, AddressOf HashSelected
+            AddHandler FormClosing, Sub(sender, e)
+                                        If hashCancellation IsNot Nothing Then
+                                            e.Cancel = True
+                                            hashCancellation.Cancel()
+                                        End If
+                                    End Sub
         End Sub
 
         Private Async Sub OpenDirectory(sender As Object, e As DataGridViewCellEventArgs)
@@ -73,6 +88,8 @@ Namespace IndependentDismGui
         Private Async Function NavigateAsync(target As String) As Task
             If busy Then Return
             busy = True
+            hashButton.Enabled = False
+            hashOutput.Clear()
             upButton.Enabled = False
             reloadButton.Enabled = False
             grid.Enabled = False
@@ -93,9 +110,53 @@ Namespace IndependentDismGui
                     upButton.Enabled = currentPath <> "\"
                     reloadButton.Enabled = True
                     grid.Enabled = True
+                    hashButton.Enabled = True
                 End If
             End Try
         End Function
+
+        Private Async Sub HashSelected(sender As Object, e As EventArgs)
+            If hashCancellation IsNot Nothing Then
+                hashCancellation.Cancel()
+                hashButton.Enabled = False
+                Return
+            End If
+            If busy OrElse grid.SelectedRows.Count <> 1 Then Return
+            Dim entry = TryCast(grid.SelectedRows(0).Tag, WimDirectoryEntry)
+            If entry Is Nothing OrElse entry.IsDirectory OrElse entry.IsReparsePoint Then
+                MessageBox.Show(Me, "Select a regular file.", "SHA-256", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                Return
+            End If
+            Dim tokenSource As New CancellationTokenSource()
+            hashCancellation = tokenSource
+            busy = True
+            hashButton.Text = "Cancel hash"
+            upButton.Enabled = False
+            reloadButton.Enabled = False
+            grid.Enabled = False
+            searchBox.Enabled = False
+            hashOutput.Clear()
+            status.Text = "Reading default stream: " & entry.FullPath
+            Try
+                Dim digest = Await WimFileHash.ComputeAsync(source, imageIndex, entry, tokenSource.Token)
+                hashOutput.Text = digest
+                status.Text = "SHA-256: " & entry.FullPath & " (default data stream; stored SHA-1 checked)."
+            Catch ex As OperationCanceledException
+                status.Text = "SHA-256 cancelled."
+            Catch ex As Exception
+                status.Text = "SHA-256 failed: " & ex.Message
+            Finally
+                hashCancellation = Nothing
+                tokenSource.Dispose()
+                busy = False
+                hashButton.Text = "SHA-256 selected"
+                hashButton.Enabled = True
+                upButton.Enabled = currentPath <> "\"
+                reloadButton.Enabled = True
+                grid.Enabled = True
+                searchBox.Enabled = True
+            End Try
+        End Sub
 
         Private Sub RenderListing()
             grid.Rows.Clear()

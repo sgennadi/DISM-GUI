@@ -25,3 +25,7 @@ Use Browse left or Browse right in WIM 360 to list a selected index's directory 
 ## File tree comparison (preview)
 
 Select two indexes in WIM 360 and choose Compare files. Compare root entries or recursively inspect both index trees in a single native image session. The view identifies left/right-only paths and attribute/type differences. Matching paths are explicitly unverified; file sizes, streams and hashes are not yet compared. The scan is cancellable and the table is virtualized. Limits: 10,000 root entries or 150,000 recursive entries per index; missing entries on a truncated side are unknown, not confirmed differences. CSV export includes scope, truncation and displayed row statuses and requires a new CSV file. Real native runtime tests remain outstanding.
+
+## Fresh per-file SHA-256 (preview)
+
+In the WIM 360 directory browser select a regular file and use SHA-256 selected. The architecture-matched wimlib-imagex.exe must be installed beside the trusted wimlib DLL. The operation streams only the default data stream through stdout using literal, case-sensitive paths; it checks actual length and SHA-1 against the recorded metadata before returning SHA-256. It does not mount or extract files to disk. Encrypted files, reparse points and missing metadata are rejected; named streams and ACLs are not hashed. The executable is not bundled in release artifacts. The native smoke fixture now checks fresh hashes against known bytes.

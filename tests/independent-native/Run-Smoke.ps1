@@ -18,6 +18,7 @@ dotnet publish tests/independent-native/NativeSmoke.vbproj -c Release -r $env:TA
 $native = Join-Path $out "native/$($env:TARGET_ARCH)"
 New-Item -ItemType Directory -Path $native -Force | Out-Null
 Get-ChildItem -LiteralPath $dll[0].DirectoryName -File -Filter '*.dll' | Copy-Item -Destination $native
+Copy-Item -LiteralPath $cli[0].FullName -Destination $native
 $left = Join-Path $work 'left'
 $right = Join-Path $work 'right'
 New-Item -ItemType Directory -Path $left,$right | Out-Null
