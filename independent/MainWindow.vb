@@ -9,7 +9,7 @@ Namespace IndependentDismGui
     Public NotInheritable Class MainWindow
         Inherits Form
 
-        Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM, ESD or VHD image"}
+        Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM or ESD image"}
         Private ReadOnly output As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False}
         Private ReadOnly inspectButton As New Button() With {.Text = "Inspect image", .AutoSize = True}
         Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Fill}
@@ -51,7 +51,7 @@ Namespace IndependentDismGui
         End Sub
 
         Private Sub BrowseImage(sender As Object, e As EventArgs)
-            Using dialog As New OpenFileDialog() With {.Filter = "Windows images|*.wim;*.esd;*.vhd;*.vhdx|All files|*.*", .CheckFileExists = True}
+            Using dialog As New OpenFileDialog() With {.Filter = "Windows images|*.wim;*.esd|All files|*.*", .CheckFileExists = True}
                 If dialog.ShowDialog(Me) = DialogResult.OK Then imagePath.Text = dialog.FileName
             End Using
         End Sub
@@ -108,7 +108,7 @@ Namespace IndependentDismGui
 
         Private Shared Function RunDism(ParamArray arguments As String()) As String
             Dim start As New ProcessStartInfo() With {
-                .FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "dism.exe"),
+                .FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), If(Environment.Is64BitOperatingSystem AndAlso Not Environment.Is64BitProcess, "Sysnative", "System32"), "dism.exe"),
                 .UseShellExecute = False,
                 .RedirectStandardOutput = True,
                 .RedirectStandardError = True,
@@ -122,7 +122,11 @@ Namespace IndependentDismGui
                 If Not proc.Start() Then Throw New InvalidOperationException("DISM failed to start.")
                 Dim stdoutTask = proc.StandardOutput.ReadToEndAsync()
                 Dim stderrTask = proc.StandardError.ReadToEndAsync()
-                proc.WaitForExit()
+                If Not proc.WaitForExit(120000) Then
+                    proc.Kill(True)
+                    proc.WaitForExit()
+                    Throw New TimeoutException("Read-only DISM inspection exceeded 120 seconds.")
+                End If
                 Dim result = stdoutTask.GetAwaiter().GetResult() & Environment.NewLine & stderrTask.GetAwaiter().GetResult()
                 If proc.ExitCode <> 0 Then Throw New InvalidOperationException("DISM exit code " & proc.ExitCode.ToString() & Environment.NewLine & result)
                 Return result
