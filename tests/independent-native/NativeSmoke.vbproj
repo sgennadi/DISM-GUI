@@ -16,5 +16,7 @@
     <Compile Include="../../independent/WimBatchHash.vb" Link="WimBatchHash.vb" />
     <Compile Include="../../independent/WimDirectorySession.vb" Link="WimDirectorySession.vb" />
     <Compile Include="../../independent/WimReadArchive.vb" Link="WimReadArchive.vb" />
+    <Compile Include="../../independent/DismNativeInventory.vb" Link="DismNativeInventory.vb" />
+    <Compile Include="../../independent/DismMountLifecycle.vb" Link="DismMountLifecycle.vb" />
   </ItemGroup>
 </Project>
