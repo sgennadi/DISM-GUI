@@ -7,12 +7,16 @@ Namespace IndependentDismGui
         Public ReadOnly Property FullPath As String
         Public ReadOnly Property IsDirectory As Boolean
         Public ReadOnly Property IsReparsePoint As Boolean
+        Public ReadOnly Property Attributes As Integer
+        Public ReadOnly Property ReparseTag As Integer
 
-        Public Sub New(name As String, fullPath As String, directory As Boolean, reparse As Boolean)
+        Public Sub New(name As String, fullPath As String, directory As Boolean, reparse As Boolean, Optional attributes As Integer = 0, Optional reparseTag As Integer = 0)
             Me.Name = name
             Me.FullPath = fullPath
             IsDirectory = directory
             IsReparsePoint = reparse
+            Me.Attributes = attributes
+            Me.ReparseTag = reparseTag
         End Sub
 
         Public ReadOnly Property Kind As String

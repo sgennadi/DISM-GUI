@@ -2,6 +2,7 @@ Option Strict On
 Imports System
 Imports System.IO
 Imports System.Text
+Imports System.Threading
 Imports System.Collections.Generic
 Imports System.Runtime.InteropServices
 
@@ -11,6 +12,8 @@ Namespace IndependentDismGui
         Private Shared ReadOnly NativeGate As New Object()
         Private Const ChildrenOnly As Integer = 2
         Private Const MaxDirectoryEntries As Integer = 10000
+        Private Const MaxTreeEntries As Integer = 150000
+        Private Const RecursiveChildren As Integer = 3
 
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function DirectoryCallback(entry As IntPtr, context As IntPtr) As Integer
@@ -91,42 +94,63 @@ Namespace IndependentDismGui
         Public Shared Function ListDirectory(image As String, index As Integer, directory As String) As WimDirectoryListing
             Return WithImage(Of WimDirectoryListing)(image, Function(library, handle, errorText, count)
                 If index < 1 OrElse index > count Then Throw New ArgumentOutOfRangeException(NameOf(index))
-                Dim iterate = Marshal.GetDelegateForFunctionPointer(Of IterateDirectory)(NativeLibrary.GetExport(library, "wimlib_iterate_dir_tree"))
-                Dim entries As New List(Of WimDirectoryEntry)()
-                Dim truncated As Boolean = False
-                Dim callbackError As Exception = Nothing
-                Dim callback As DirectoryCallback =
-                    Function(entry As IntPtr, context As IntPtr) As Integer
-                        Try
-                            If entries.Count >= MaxDirectoryEntries Then
-                                truncated = True
-                                Return 1
-                            End If
-                            If entry = IntPtr.Zero Then Throw New InvalidDataException("Empty directory entry.")
-                            ' Only the stable leading fields of wimlib_dir_entry are used:
-                            ' filename, dos_name, full_path, depth, security_descriptor,
-                            ' security_descriptor_size, then 32-bit file attributes.
-                            Dim filename = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry))
-                            Dim fullPath = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry, 2 * IntPtr.Size))
-                            Dim attributes = Marshal.ReadInt32(entry, 6 * IntPtr.Size)
-                            If String.IsNullOrEmpty(filename) OrElse String.IsNullOrEmpty(fullPath) Then Throw New InvalidDataException("Invalid directory entry.")
-                            entries.Add(New WimDirectoryEntry(filename, fullPath, (attributes And &H10) <> 0, (attributes And &H400) <> 0))
-                            Return 0
-                        Catch ex As Exception
-                            callbackError = ex
+                Return ListFromHandle(library, handle, errorText, index, directory, ChildrenOnly, MaxDirectoryEntries, CancellationToken.None)
+            End Function)
+        End Function
+
+        Public Shared Function CompareTrees(image As String, leftIndex As Integer, rightIndex As Integer, recursive As Boolean, cancellation As CancellationToken) As WimTreeComparisonResult
+            Return WithImage(Of WimTreeComparisonResult)(image, Function(library, handle, errorText, count)
+                If leftIndex < 1 OrElse leftIndex > count OrElse rightIndex < 1 OrElse rightIndex > count Then Throw New ArgumentOutOfRangeException("index")
+                Dim flags = If(recursive, RecursiveChildren, ChildrenOnly)
+                Dim limit = If(recursive, MaxTreeEntries, MaxDirectoryEntries)
+                Dim left = ListFromHandle(library, handle, errorText, leftIndex, "\", flags, limit, cancellation)
+                cancellation.ThrowIfCancellationRequested()
+                Dim right = If(leftIndex = rightIndex, left, ListFromHandle(library, handle, errorText, rightIndex, "\", flags, limit, cancellation))
+                Return WimTreeComparison.Compare(left, right, cancellation)
+            End Function)
+        End Function
+
+        Private Shared Function ListFromHandle(library As IntPtr, handle As IntPtr, errorText As GetErrorString, index As Integer, directory As String, flags As Integer, limit As Integer, cancellation As CancellationToken) As WimDirectoryListing
+            cancellation.ThrowIfCancellationRequested()
+            Dim iterate = Marshal.GetDelegateForFunctionPointer(Of IterateDirectory)(NativeLibrary.GetExport(library, "wimlib_iterate_dir_tree"))
+            Dim entries As New List(Of WimDirectoryEntry)()
+            Dim truncated As Boolean = False
+            Dim callbackError As Exception = Nothing
+            Dim callback As DirectoryCallback =
+                Function(entry As IntPtr, context As IntPtr) As Integer
+                    Try
+                        If cancellation.IsCancellationRequested Then Return 1
+                        If entries.Count >= limit Then
+                            truncated = True
                             Return 1
-                        End Try
-                    End Function
-                Dim rc = iterate(handle, index, directory, ChildrenOnly, callback, IntPtr.Zero)
-                GC.KeepAlive(callback)
-                If callbackError IsNot Nothing Then Throw New IOException("Failed to read directory metadata.", callbackError)
-                If rc <> 0 AndAlso Not truncated Then Throw NativeFailure("directory listing", rc, errorText)
+                        End If
+                        If entry = IntPtr.Zero Then Throw New InvalidDataException("Empty directory entry.")
+                        ' The public wimlib ABI starts with six pointer-sized fields,
+                        ' followed by uint32 attributes and uint32 reparse_tag.
+                        Dim filename = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry))
+                        Dim fullPath = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry, 2 * IntPtr.Size))
+                        Dim attributes = Marshal.ReadInt32(entry, 6 * IntPtr.Size)
+                        Dim reparseTag = Marshal.ReadInt32(entry, 6 * IntPtr.Size + 4)
+                        If String.IsNullOrEmpty(filename) OrElse String.IsNullOrEmpty(fullPath) Then Throw New InvalidDataException("Invalid directory entry.")
+                        entries.Add(New WimDirectoryEntry(filename, fullPath, (attributes And &H10) <> 0, (attributes And &H400) <> 0, attributes, reparseTag))
+                        Return 0
+                    Catch ex As Exception
+                        callbackError = ex
+                        Return 1
+                    End Try
+                End Function
+            Dim rc = iterate(handle, index, directory, flags, callback, IntPtr.Zero)
+            GC.KeepAlive(callback)
+            cancellation.ThrowIfCancellationRequested()
+            If callbackError IsNot Nothing Then Throw New IOException("Failed to read directory metadata.", callbackError)
+            If rc <> 0 AndAlso Not truncated Then Throw NativeFailure("directory listing", rc, errorText)
+            If flags = ChildrenOnly Then
                 entries.Sort(Function(a, b)
                                  Dim order = b.IsDirectory.CompareTo(a.IsDirectory)
                                  Return If(order <> 0, order, StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name))
                              End Function)
-                Return New WimDirectoryListing(entries.AsReadOnly(), truncated)
-            End Function)
+            End If
+            Return New WimDirectoryListing(entries.AsReadOnly(), truncated)
         End Function
 
         Private Shared Function WithImage(Of T)(image As String, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
