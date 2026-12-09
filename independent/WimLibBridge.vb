@@ -196,6 +196,61 @@ Namespace IndependentDismGui
             sha1 = If(nonzero, Convert.ToHexString(hash), "EMPTY")
         End Sub
 
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function ProgressCallback(message As Integer, info As IntPtr, context As IntPtr) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function OpenWithProgress(<MarshalAs(UnmanagedType.LPWStr)> image As String, flags As Integer, ByRef handle As IntPtr, callback As ProgressCallback, context As IntPtr) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function VerifyWim(handle As IntPtr, flags As Integer) As Integer
+
+        Public Shared Function VerifyIntegrity(image As String, cancellation As CancellationToken) As Integer
+            SyncLock NativeGate
+                cancellation.ThrowIfCancellationRequested()
+                Dim absolutePath = Path.GetFullPath(image)
+                Using source As New FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    Dim count = ReadImageCount(source)
+                    Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
+                    If Not File.Exists(dll) Then Throw New FileNotFoundException("Architecture-specific wimlib DLL is not installed.", dll)
+                    Dim library = NativeLibrary.Load(dll)
+                    Try
+                        Dim init = Marshal.GetDelegateForFunctionPointer(Of GlobalInit)(NativeLibrary.GetExport(library, "wimlib_global_init"))
+                        Dim cleanup = Marshal.GetDelegateForFunctionPointer(Of GlobalCleanup)(NativeLibrary.GetExport(library, "wimlib_global_cleanup"))
+                        Dim open = Marshal.GetDelegateForFunctionPointer(Of OpenWithProgress)(NativeLibrary.GetExport(library, "wimlib_open_wim_with_progress"))
+                        Dim free = Marshal.GetDelegateForFunctionPointer(Of FreeWim)(NativeLibrary.GetExport(library, "wimlib_free"))
+                        Dim verify = Marshal.GetDelegateForFunctionPointer(Of VerifyWim)(NativeLibrary.GetExport(library, "wimlib_verify_wim"))
+                        Dim errorText = Marshal.GetDelegateForFunctionPointer(Of GetErrorString)(NativeLibrary.GetExport(library, "wimlib_get_error_string"))
+                        Dim callback As ProgressCallback = Function(message, info, context) If(cancellation.IsCancellationRequested, 1, 0)
+                        Dim rc = init(ReadOnlyInitFlags)
+                        If rc <> 0 Then Throw NativeFailure("initialization", rc, errorText)
+                        Try
+                            Dim handle As IntPtr = IntPtr.Zero
+                            ' Check the optional integrity table and reject split archives.
+                            rc = open(absolutePath, 3, handle, callback, IntPtr.Zero)
+                            If rc <> 0 Then
+                                cancellation.ThrowIfCancellationRequested()
+                                Throw NativeFailure("integrity table/open", rc, errorText)
+                            End If
+                            If handle = IntPtr.Zero Then Throw New IOException("wimlib returned an empty handle.")
+                            Try
+                                cancellation.ThrowIfCancellationRequested()
+                                rc = verify(handle, 0)
+                                cancellation.ThrowIfCancellationRequested()
+                                If rc <> 0 Then Throw NativeFailure("resource verification", rc, errorText)
+                                Return count
+                            Finally
+                                free(handle)
+                                GC.KeepAlive(callback)
+                            End Try
+                        Finally
+                            cleanup()
+                        End Try
+                    Finally
+                        NativeLibrary.Free(library)
+                    End Try
+                End Using
+            End SyncLock
+        End Function
+
         Private Shared Function WithImage(Of T)(image As String, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
             SyncLock NativeGate
                 Dim absolutePath = Path.GetFullPath(image)
