@@ -15,6 +15,9 @@ Namespace IndependentDismGui
         Private currentListing As WimDirectoryListing
         Private busy As Boolean
         Private hashCancellation As CancellationTokenSource
+        Private navigationCancellation As CancellationTokenSource
+        Private directorySession As WimDirectorySession
+        Private closePending As Boolean
         Private ReadOnly hashButton As New Button() With {.Text = "SHA-256 selected", .AutoSize = True}
         Private ReadOnly hashOutput As New TextBox() With {.ReadOnly = True, .Dock = DockStyle.Fill, .PlaceholderText = "Default-stream SHA-256"}
         Private ReadOnly upButton As New Button() With {.Text = "Up", .AutoSize = True}
@@ -70,12 +73,22 @@ Namespace IndependentDismGui
             AddHandler searchBox.TextChanged, Sub(sender, e) RenderListing()
             AddHandler grid.CellDoubleClick, AddressOf OpenDirectory
             AddHandler hashButton.Click, AddressOf HashSelected
-            AddHandler FormClosing, Sub(sender, e)
-                                        If hashCancellation IsNot Nothing Then
-                                            e.Cancel = True
-                                            hashCancellation.Cancel()
-                                        End If
-                                    End Sub
+            AddHandler FormClosing, AddressOf HandleClosing
+        End Sub
+
+        Private Sub HandleClosing(sender As Object, e As FormClosingEventArgs)
+            If busy Then
+                e.Cancel = True
+                closePending = True
+                If navigationCancellation IsNot Nothing Then navigationCancellation.Cancel()
+                If hashCancellation IsNot Nothing Then hashCancellation.Cancel()
+                status.Text = "Closing native session..."
+                Return
+            End If
+            If directorySession IsNot Nothing Then
+                directorySession.Dispose()
+                directorySession = Nothing
+            End If
         End Sub
 
         Private Async Sub OpenDirectory(sender As Object, e As DataGridViewCellEventArgs)
@@ -88,29 +101,43 @@ Namespace IndependentDismGui
         Private Async Function NavigateAsync(target As String) As Task
             If busy Then Return
             busy = True
+            Dim tokenSource As New CancellationTokenSource()
+            navigationCancellation = tokenSource
             hashButton.Enabled = False
+            searchBox.Enabled = False
             hashOutput.Clear()
             upButton.Enabled = False
             reloadButton.Enabled = False
             grid.Enabled = False
             status.Text = "Reading " & target & " ..."
             Try
-                Dim listing = Await Task.Run(Function() WimLibBridge.ListDirectory(source, imageIndex, target))
+                If directorySession Is Nothing OrElse directorySession.IsClosed Then
+                    If directorySession IsNot Nothing Then directorySession.Dispose()
+                    directorySession = New WimDirectorySession(source, imageIndex)
+                End If
+                Dim listing = Await directorySession.ListAsync(target, tokenSource.Token)
+                tokenSource.Token.ThrowIfCancellationRequested()
                 If IsDisposed OrElse Disposing Then Return
                 currentPath = target.TrimEnd("\"c)
                 If currentPath.Length = 0 Then currentPath = "\"
                 address.Text = currentPath
                 currentListing = listing
                 RenderListing()
+            Catch ex As OperationCanceledException
+                If Not IsDisposed AndAlso Not Disposing Then status.Text = "Directory request cancelled."
             Catch ex As Exception
                 If Not IsDisposed AndAlso Not Disposing Then status.Text = "Read failed: " & ex.Message
             Finally
+                navigationCancellation = Nothing
+                tokenSource.Dispose()
                 busy = False
                 If Not IsDisposed AndAlso Not Disposing Then
                     upButton.Enabled = currentPath <> "\"
                     reloadButton.Enabled = True
                     grid.Enabled = True
                     hashButton.Enabled = True
+                    searchBox.Enabled = True
+                    If closePending Then Close()
                 End If
             End Try
         End Function
@@ -155,6 +182,7 @@ Namespace IndependentDismGui
                 reloadButton.Enabled = True
                 grid.Enabled = True
                 searchBox.Enabled = True
+                If closePending Then Close()
             End Try
         End Sub
 
@@ -167,7 +195,7 @@ Namespace IndependentDismGui
                 Dim row = grid.Rows.Add(entry.Name, entry.Kind)
                 grid.Rows(row).Tag = entry
             Next
-            status.Text = grid.Rows.Count & "/" & currentListing.Entries.Count & " entries shown. " & If(currentListing.Truncated, "PARTIAL LIST: folder limit reached. ", "") & "Read-only; reparse points are not followed."
+            status.Text = grid.Rows.Count & "/" & currentListing.Entries.Count & " entries shown. " & If(currentListing.Truncated, "PARTIAL LIST: folder limit reached. ", "") & "Read-only session; close this window before editing the archive. Reparse points are not followed."
         End Sub
     End Class
 End Namespace
