@@ -32,6 +32,8 @@ Namespace IndependentDismGui
         Private Delegate Sub GlobalCleanup()
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function GetErrorString(code As Integer) As IntPtr
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function GetVersion() As UInteger
 
         Private Shared ReadOnly Fields As String(,) = {
             {"Name", "NAME"},
@@ -114,6 +116,7 @@ Namespace IndependentDismGui
             cancellation.ThrowIfCancellationRequested()
             Dim iterate = Marshal.GetDelegateForFunctionPointer(Of IterateDirectory)(NativeLibrary.GetExport(library, "wimlib_iterate_dir_tree"))
             Dim entries As New List(Of WimDirectoryEntry)()
+            Dim streamAbi = SupportsStreamAbi(library)
             Dim truncated As Boolean = False
             Dim callbackError As Exception = Nothing
             Dim callback As DirectoryCallback =
@@ -132,7 +135,13 @@ Namespace IndependentDismGui
                         Dim attributes = Marshal.ReadInt32(entry, 6 * IntPtr.Size)
                         Dim reparseTag = Marshal.ReadInt32(entry, 6 * IntPtr.Size + 4)
                         If String.IsNullOrEmpty(filename) OrElse String.IsNullOrEmpty(fullPath) Then Throw New InvalidDataException("Invalid directory entry.")
-                        entries.Add(New WimDirectoryEntry(filename, fullPath, (attributes And &H10) <> 0, (attributes And &H400) <> 0, attributes, reparseTag))
+                        Dim size As Long? = Nothing
+                        Dim sha1 As String = Nothing
+                        Dim namedStreams As Integer? = Nothing
+                        If streamAbi AndAlso (attributes And (&H10 Or &H400 Or &H4000)) = 0 Then
+                            ReadDefaultStream(entry, size, sha1, namedStreams)
+                        End If
+                        entries.Add(New WimDirectoryEntry(filename, fullPath, (attributes And &H10) <> 0, (attributes And &H400) <> 0, attributes, reparseTag, size, sha1, namedStreams))
                         Return 0
                     Catch ex As Exception
                         callbackError = ex
@@ -152,6 +161,40 @@ Namespace IndependentDismGui
             End If
             Return New WimDirectoryListing(entries.AsReadOnly(), truncated)
         End Function
+
+        Private Shared Function SupportsStreamAbi(library As IntPtr) As Boolean
+            Dim address As IntPtr
+            If Not NativeLibrary.TryGetExport(library, "wimlib_get_version", address) Then Return False
+            Dim version = Marshal.GetDelegateForFunctionPointer(Of GetVersion)(address)()
+            ' Restrict access to the public layouts reviewed against these headers.
+            Return version = &H103804UI OrElse version = &H103805UI
+        End Function
+
+        Private Shared Sub ReadDefaultStream(entry As IntPtr, ByRef size As Long?, ByRef sha1 As String, ByRef namedStreams As Integer?)
+            ' Windows wimlib 1.14.4/1.14.5 public ABI; runtime tests still required.
+            Dim count = Marshal.ReadInt32(entry, 6 * IntPtr.Size + 12)
+            If count < 0 OrElse count > 65535 Then Return
+            namedStreams = count
+            Dim stream = IntPtr.Add(entry, If(IntPtr.Size = 8, 248, 200))
+            If Marshal.ReadIntPtr(stream) <> IntPtr.Zero Then Return
+            Dim resource = IntPtr.Add(stream, 8)
+            Dim flags = Marshal.ReadInt32(resource, 52)
+            If (flags And &H10) <> 0 Then Return
+            Dim length = Marshal.ReadInt64(resource)
+            If length < 0 Then Return
+            Dim hash(19) As Byte
+            Marshal.Copy(IntPtr.Add(resource, 24), hash, 0, hash.Length)
+            Dim nonzero As Boolean = False
+            For Each octet In hash
+                If octet <> 0 Then
+                    nonzero = True
+                    Exit For
+                End If
+            Next
+            If Not nonzero AndAlso length <> 0 Then Return
+            size = length
+            sha1 = If(nonzero, Convert.ToHexString(hash), "EMPTY")
+        End Sub
 
         Private Shared Function WithImage(Of T)(image As String, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
             SyncLock NativeGate
