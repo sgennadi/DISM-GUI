@@ -29,3 +29,7 @@ Select two indexes in WIM 360 and choose Compare files. Compare root entries or 
 ## Fresh per-file SHA-256 (preview)
 
 The WIM 360 directory browser hashes selected regular files using the public wimlib DLL extraction API in a redirected, isolated instance of the published DISM GUI executable. No wimlib-imagex.exe is required at runtime. Only the default stream is read. Literal case-sensitive paths, binary stdout, actual length and SHA-1 verification protect the result; named streams and ACLs are not hashed. No mount or file extraction to disk is performed. The smoke test uses wimlib-imagex solely to create fixtures, not to hash them. Native binary-output tests must pass on all three architectures.
+
+## Persistent directory browser (preview)
+
+The file browser uses one isolated directory worker with one open read-only WIM handle per window. Navigation and refresh request individual folders without repeatedly loading the archive. The worker retains a read lock; close the browser before editing the source. Missing or invalid folders report an error without ending the session. Cancelled or malformed responses terminate the worker; the next navigation starts a new session. Closing during an active operation cancels it and releases the worker before the window closes. Native smoke tests cover navigation, missing paths, worker reuse and lock release. Production-image performance has not yet been benchmarked.
