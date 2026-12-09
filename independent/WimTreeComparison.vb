@@ -21,6 +21,14 @@ Namespace IndependentDismGui
                 Status = If(rightTruncated, "Unknown right", "Left only")
             ElseIf left.Kind <> right.Kind OrElse left.Attributes <> right.Attributes OrElse left.ReparseTag <> right.ReparseTag Then
                 Status = "Metadata differs"
+            ElseIf left.DefaultSize.HasValue AndAlso right.DefaultSize.HasValue AndAlso left.DefaultSize.Value <> right.DefaultSize.Value Then
+                Status = "Size differs"
+            ElseIf left.NamedStreams.HasValue AndAlso right.NamedStreams.HasValue AndAlso left.NamedStreams.Value <> right.NamedStreams.Value Then
+                Status = "Stream count differs"
+            ElseIf Not String.IsNullOrEmpty(left.StoredSha1) AndAlso Not String.IsNullOrEmpty(right.StoredSha1) AndAlso Not String.Equals(left.StoredSha1, right.StoredSha1, StringComparison.Ordinal) Then
+                Status = "Stored SHA-1 differs"
+            ElseIf left.DefaultSize.HasValue AndAlso right.DefaultSize.HasValue AndAlso Not String.IsNullOrEmpty(left.StoredSha1) AndAlso String.Equals(left.StoredSha1, right.StoredSha1, StringComparison.Ordinal) AndAlso left.NamedStreams.GetValueOrDefault(-1) = 0 AndAlso right.NamedStreams.GetValueOrDefault(-1) = 0 Then
+                Status = "Stored SHA-1 matches"
             Else
                 Status = "Both - unverified"
             End If
