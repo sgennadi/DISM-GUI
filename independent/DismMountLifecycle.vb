@@ -44,6 +44,23 @@ Namespace IndependentDismGui
         End Property
     End Class
 
+    Friend NotInheritable Class DismRecoveryPolicy
+        Public Shared Function CanCleanup(records As IReadOnlyList(Of DismMountRecord)) As Boolean
+            ' The Microsoft operation is machine-wide, not scoped to a path.
+            ' Intentionally require only known invalid registrations.
+            Return records IsNot Nothing AndAlso records.Count > 0 AndAlso records.All(Function(item) item IsNot Nothing AndAlso item.Status = 2 AndAlso (item.Mode = 0 OrElse item.Mode = 1) AndAlso Not String.IsNullOrWhiteSpace(item.MountPath))
+        End Function
+
+        Public Shared Function Recommendation(item As DismMountRecord) As String
+            Select Case item.Status
+                Case 0 : Return "Ready"
+                Case 1 : Return "Remount first"
+                Case 2 : Return "Review for cleanup"
+                Case Else : Return "Unknown - investigate"
+            End Select
+        End Function
+    End Class
+
     Friend Enum DismMountAction
         SaveChanges
         SaveAndUnmount
@@ -79,6 +96,10 @@ Namespace IndependentDismGui
         End Function
         <DllImport("DismApi.dll", ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
         Private Shared Function DismCommitImage(session As UInteger, flags As UInteger, cancelEvent As IntPtr, progress As DismProgress, userData As IntPtr) As Integer
+        End Function
+
+        <DllImport("DismApi.dll", EntryPoint:="DismCleanupMountpoints", ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function NativeCleanupMountpoints() As Integer
         End Function
 
         Public Shared Function IsAdministrator() As Boolean
@@ -162,6 +183,28 @@ Namespace IndependentDismGui
                 Throw New IOException("The selected mount changed. Refresh and select it again.")
             End If
             Return current
+        End Function
+
+        Friend Shared Sub ValidateCleanupSnapshot(expected As IReadOnlyList(Of DismMountRecord), current As IReadOnlyList(Of DismMountRecord))
+            If Not DismRecoveryPolicy.CanCleanup(expected) OrElse Not DismRecoveryPolicy.CanCleanup(current) Then Throw New IOException("Cleanup requires only known invalid mounts. Close healthy mounts or recover remountable images first.")
+            If expected.Count <> current.Count Then Throw New IOException("Mount inventory changed. Refresh and review the cleanup scope again.")
+            Dim seen As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+            For Each item In expected
+                If Not seen.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.MountPath))) Then Throw New IOException("Ambiguous cleanup snapshot.")
+                MatchMount(current, item)
+            Next
+        End Sub
+
+        Public Shared Function CleanupInvalidMounts(expected As IReadOnlyList(Of DismMountRecord)) As IReadOnlyList(Of DismMountRecord)
+            RequireAdministrator()
+            Return WithLifecycle(Function()
+                                     ValidateCleanupSnapshot(expected, LoadMountRecords())
+                                     ' Never delete mount directories or registry entries ourselves.
+                                     Check(NativeCleanupMountpoints(), "DismCleanupMountpoints")
+                                     Dim remaining = LoadMountRecords()
+                                     If remaining.Any(Function(item) item.Status = 2) Then Throw New IOException("DISM completed cleanup but invalid mounts remain. Refresh and investigate; do not automatically retry.")
+                                     Return remaining
+                                 End Function)
         End Function
 
         Private Shared Function MakeProgress(report As IProgress(Of Integer)) As DismProgress
