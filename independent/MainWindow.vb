@@ -15,6 +15,7 @@ Namespace IndependentDismGui
         Private ReadOnly output As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False}
         Private ReadOnly inspectButton As New Button() With {.Text = "Inspect image", .AutoSize = True}
         Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Fill}
+        Private ReadOnly mountManagerButton As New Button() With {.Text = "Mount Manager", .AutoSize = True}
         Private ReadOnly mountsButton As New Button() With {.Text = "Mounted images", .AutoSize = True}
         Private ReadOnly browseButton As New Button() With {.Text = "Browse...", .AutoSize = True}
         Private ReadOnly wim360Button As New Button() With {.Text = "WIM 360", .AutoSize = True}
@@ -49,7 +50,7 @@ Namespace IndependentDismGui
             controls.Controls.Add(engine, 4, 0)
             root.Controls.Add(controls, 0, 0)
             root.Controls.Add(output, 0, 1)
-            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
+            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 5}
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
@@ -57,7 +58,9 @@ Namespace IndependentDismGui
             footer.Controls.Add(wim360Button, 1, 0)
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             footer.Controls.Add(verifyButton, 2, 0)
-            footer.Controls.Add(copyButton, 3, 0)
+            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            footer.Controls.Add(mountManagerButton, 3, 0)
+            footer.Controls.Add(copyButton, 4, 0)
             root.Controls.Add(footer, 0, 2)
             AddHandler copyButton.Click, Sub(sender, e)
                                              If output.TextLength > 0 Then
@@ -72,9 +75,18 @@ Namespace IndependentDismGui
             AddHandler browseButton.Click, AddressOf BrowseImage
             AddHandler inspectButton.Click, AddressOf InspectImage
             AddHandler mountsButton.Click, AddressOf InspectMounts
+            AddHandler mountManagerButton.Click, AddressOf OpenMountManager
             AddHandler wim360Button.Click, AddressOf OpenWim360
             AddHandler verifyButton.Click, AddressOf OpenVerification
             AddHandler FormClosing, AddressOf CancelVerificationOnClose
+        End Sub
+
+        Private Sub OpenMountManager(sender As Object, e As EventArgs)
+            Using dialog As New DismMountManagerWindow(imagePath.Text.Trim())
+                dialog.ShowDialog(Me)
+            End Using
+            status.Text = "Mount Manager closed. Refresh inspection if the image was changed."
+            output.Clear()
         End Sub
 
         Private Shared Function IsSupportedImage(path As String) As Boolean
@@ -101,6 +113,7 @@ Namespace IndependentDismGui
             Dim mode = CStr(engine.SelectedItem)
             inspectButton.Enabled = False
             mountsButton.Enabled = False
+            mountManagerButton.Enabled = False
             wim360Button.Enabled = False
             verifyButton.Enabled = False
             engine.Enabled = False
@@ -117,6 +130,7 @@ Namespace IndependentDismGui
             Finally
                 inspectButton.Enabled = True
                 mountsButton.Enabled = True
+                mountManagerButton.Enabled = True
                 wim360Button.Enabled = True
                 verifyButton.Enabled = True
                 engine.Enabled = True
@@ -127,6 +141,7 @@ Namespace IndependentDismGui
 
         Private Async Sub InspectMounts(sender As Object, e As EventArgs)
             mountsButton.Enabled = False
+            mountManagerButton.Enabled = False
             wim360Button.Enabled = False
             verifyButton.Enabled = False
             inspectButton.Enabled = False
@@ -140,6 +155,7 @@ Namespace IndependentDismGui
                 status.Text = "Mounted-image inventory failed."
             Finally
                 mountsButton.Enabled = True
+                mountManagerButton.Enabled = True
                 wim360Button.Enabled = True
                 verifyButton.Enabled = True
                 inspectButton.Enabled = True
@@ -154,6 +170,7 @@ Namespace IndependentDismGui
             End If
             inspectButton.Enabled = False
             mountsButton.Enabled = False
+            mountManagerButton.Enabled = False
             wim360Button.Enabled = False
             verifyButton.Enabled = False
             browseButton.Enabled = False
@@ -176,6 +193,7 @@ Namespace IndependentDismGui
                 If Not IsDisposed AndAlso Not Disposing Then
                     inspectButton.Enabled = True
                     mountsButton.Enabled = True
+                    mountManagerButton.Enabled = True
                     wim360Button.Enabled = True
                 verifyButton.Enabled = True
                     browseButton.Enabled = True
@@ -210,6 +228,7 @@ Namespace IndependentDismGui
             verificationCancellation = tokenSource
             inspectButton.Enabled = False
             mountsButton.Enabled = False
+            mountManagerButton.Enabled = False
             wim360Button.Enabled = False
             engine.Enabled = False
             browseButton.Enabled = False
@@ -239,6 +258,7 @@ Namespace IndependentDismGui
                 tokenSource.Dispose()
                 inspectButton.Enabled = True
                 mountsButton.Enabled = True
+                mountManagerButton.Enabled = True
                 wim360Button.Enabled = True
                 engine.Enabled = True
                 browseButton.Enabled = True
