@@ -15,6 +15,7 @@ Namespace IndependentDismGui
         Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Fill}
         Private ReadOnly mountsButton As New Button() With {.Text = "Mounted images", .AutoSize = True}
         Private ReadOnly browseButton As New Button() With {.Text = "Browse...", .AutoSize = True}
+        Private ReadOnly copyButton As New Button() With {.Text = "Copy output", .AutoSize = True}
         Private ReadOnly status As New Label() With {.Text = "Ready. Read-only image inspection.", .Dock = DockStyle.Fill, .AutoEllipsis = True}
 
         Public Sub New()
@@ -43,7 +44,21 @@ Namespace IndependentDismGui
             controls.Controls.Add(engine, 4, 0)
             root.Controls.Add(controls, 0, 0)
             root.Controls.Add(output, 0, 1)
-            root.Controls.Add(status, 0, 2)
+            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}
+            footer.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
+            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            footer.Controls.Add(status, 0, 0)
+            footer.Controls.Add(copyButton, 1, 0)
+            root.Controls.Add(footer, 0, 2)
+            AddHandler copyButton.Click, Sub(sender, e)
+                                             If output.TextLength > 0 Then
+                                                 Try
+                                                     Clipboard.SetText(output.Text)
+                                                 Catch ex As System.Runtime.InteropServices.ExternalException
+                                                     MessageBox.Show(Me, "Clipboard unavailable. Try again.")
+                                                 End Try
+                                             End If
+                                         End Sub
             Controls.Add(root)
             AddHandler browseButton.Click, AddressOf BrowseImage
             AddHandler inspectButton.Click, AddressOf InspectImage
@@ -58,6 +73,10 @@ Namespace IndependentDismGui
 
         Private Async Sub InspectImage(sender As Object, e As EventArgs)
             Dim selected = imagePath.Text.Trim()
+            If Not String.Equals(Path.GetExtension(selected), ".wim", StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(Path.GetExtension(selected), ".esd", StringComparison.OrdinalIgnoreCase) Then
+                MessageBox.Show(Me, "Select a WIM or ESD image.")
+                Return
+            End If
             If Not File.Exists(selected) Then
                 MessageBox.Show(Me, "Select an existing image file.", "Image not found", MessageBoxButtons.OK, MessageBoxIcon.Warning)
                 Return
