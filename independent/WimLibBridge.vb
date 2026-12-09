@@ -320,27 +320,39 @@ Namespace IndependentDismGui
         End Sub
 
         Friend Shared Sub StreamDefaultFile(image As String, index As Integer, imagePath As String)
+            StreamDefaultFiles(image, New WimStreamPath() {New WimStreamPath(index, imagePath)})
+        End Sub
+
+        Friend Shared Sub StreamDefaultFiles(image As String, requests As IReadOnlyList(Of WimStreamPath))
             If Not Console.IsOutputRedirected Then Throw New InvalidOperationException("Native file worker requires redirected stdout.")
-            If Not imagePath.StartsWith("\", StringComparison.Ordinal) OrElse imagePath.Length < 2 OrElse imagePath.IndexOf(ChrW(0)) >= 0 Then Throw New InvalidDataException("Invalid absolute image path.")
+            If requests Is Nothing OrElse requests.Count < 1 OrElse requests.Count > WimNativeStreamWorker.MaxRequests Then Throw New ArgumentException("Invalid stream request count.")
+            For Each request In requests
+                If request Is Nothing OrElse String.IsNullOrEmpty(request.ImagePath) OrElse Not request.ImagePath.StartsWith("\", StringComparison.Ordinal) OrElse request.ImagePath.Length < 2 OrElse request.ImagePath.IndexOf(ChrW(0)) >= 0 Then Throw New InvalidDataException("Invalid absolute image path.")
+            Next
             WithImage(Of Integer)(image, Function(library, handle, errorText, count)
-                If index < 1 OrElse index > count Then Throw New ArgumentOutOfRangeException(NameOf(index))
+                For Each request In requests
+                    If request.ImageIndex < 1 OrElse request.ImageIndex > count Then Throw New ArgumentOutOfRangeException("index")
+                Next
                 EnableBinaryStdout()
                 Dim extract = Marshal.GetDelegateForFunctionPointer(Of ExtractPaths)(NativeLibrary.GetExport(library, "wimlib_extract_paths"))
-                Dim nativePath = Marshal.StringToHGlobalUni(imagePath)
+                Dim pathArray = Marshal.AllocHGlobal(IntPtr.Size)
                 Try
-                    Dim pathArray = Marshal.AllocHGlobal(IntPtr.Size)
-                    Try
-                        Marshal.WriteIntPtr(pathArray, nativePath)
-                        ' TO_STDOUT only. No globs, no filesystem extraction.
-                        ' The API still requires a nonempty target argument.
-                        Dim rc = extract(handle, index, ".", pathArray, New UIntPtr(1UI), &H400)
-                        If rc <> 0 Then Throw NativeFailure("stream extraction", rc, errorText)
-                        Return 0
-                    Finally
-                        Marshal.FreeHGlobal(pathArray)
-                    End Try
+                    ' Keep the WIM handle and DLL alive for the entire request list.
+                    ' Output is concatenated raw streams; the parent verifies each
+                    ' known length/hash and the final EOF and exit code.
+                    For Each request In requests
+                        Dim nativePath = Marshal.StringToHGlobalUni(request.ImagePath)
+                        Try
+                            Marshal.WriteIntPtr(pathArray, nativePath)
+                            Dim rc = extract(handle, request.ImageIndex, ".", pathArray, New UIntPtr(1UI), &H400)
+                            If rc <> 0 Then Throw NativeFailure("stream extraction", rc, errorText)
+                        Finally
+                            Marshal.FreeHGlobal(nativePath)
+                        End Try
+                    Next
+                    Return 0
                 Finally
-                    Marshal.FreeHGlobal(nativePath)
+                    Marshal.FreeHGlobal(pathArray)
                 End Try
             End Function)
         End Sub
