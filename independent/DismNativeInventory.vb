@@ -7,7 +7,7 @@ Imports System.Runtime.InteropServices
 Imports System.Text
 
 Namespace IndependentDismGui
-    Friend NotInheritable Class DismNativeInventory
+    Partial Friend NotInheritable Class DismNativeInventory
         Private Const WorkerArgument As String = "--internal-dism-inventory"
         Private Const MaxCount As UInteger = 100000UI
 
