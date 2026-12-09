@@ -49,12 +49,12 @@ Namespace IndependentDismGui
 
         Public Function TryRun(args As String()) As Boolean
             If args.Length = 0 Then Return False
-            Dim single = String.Equals(args(0), WorkerArgument, StringComparison.Ordinal)
+            Dim isSingle = String.Equals(args(0), WorkerArgument, StringComparison.Ordinal)
             Dim batch = String.Equals(args(0), BatchArgument, StringComparison.Ordinal)
-            If Not single AndAlso Not batch Then Return False
+            If Not isSingle AndAlso Not batch Then Return False
             Environment.ExitCode = 1
             Try
-                If single Then
+                If isSingle Then
                     If args.Length <> 4 Then Throw New ArgumentException("Invalid native worker arguments.")
                     WimLibBridge.StreamDefaultFile(args(1), ParseIndex(args(2)), args(3))
                 Else
