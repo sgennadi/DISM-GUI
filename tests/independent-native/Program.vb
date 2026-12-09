@@ -27,6 +27,40 @@ Namespace NativeSmoke
             Dim inventory = WimLibBridge.ReadInventory(image)
             Require(inventory.Count = 2, "two indexes")
             Dim entries = WimLibBridge.ListDirectory(image, 1, "\").Entries
+            Using session As New WimDirectorySession(image, 1)
+                Dim root = session.ListAsync("\", CancellationToken.None).GetAwaiter().GetResult()
+                Dim workerId = session.WorkerId
+                Require(root.Entries.Any(Function(e) e.Name = "data.txt"), "persistent directory root")
+                Dim nested = session.ListAsync("\nested", CancellationToken.None).GetAwaiter().GetResult()
+                Require(nested.Entries.Count = 1 AndAlso nested.Entries(0).Name = "child.txt", "persistent nested directory")
+                Dim missingRejected As Boolean = False
+                Try
+                    session.ListAsync("\missing-folder", CancellationToken.None).GetAwaiter().GetResult()
+                Catch ex As IOException
+                    missingRejected = True
+                End Try
+                Require(missingRejected AndAlso Not session.IsClosed, "missing directory rejected without ending session")
+                Dim fileRejected As Boolean = False
+                Try
+                    session.ListAsync("\data.txt", CancellationToken.None).GetAwaiter().GetResult()
+                Catch ex As IOException
+                    fileRejected = True
+                End Try
+                Require(fileRejected AndAlso Not session.IsClosed, "regular file cannot be browsed as directory")
+                Dim second = session.ListAsync("\", CancellationToken.None).GetAwaiter().GetResult()
+                Require(second.Entries.Count = root.Entries.Count AndAlso session.WorkerId = workerId, "same worker reused across navigation")
+                Dim writeBlocked As Boolean = False
+                Try
+                    Using writeProbe As New FileStream(image, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)
+                    End Using
+                Catch ex As IOException
+                    writeBlocked = True
+                End Try
+                Require(writeBlocked, "directory session prevents archive writes")
+            End Using
+            Using writeProbe As New FileStream(image, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite)
+                Require(writeProbe.CanWrite, "directory session releases archive lock")
+            End Using
             Dim data = entries.Single(Function(e) e.Name = "data.txt")
             Require(data.DefaultSize.GetValueOrDefault(-1L) = 3L, "default stream byte length")
             Require(data.StoredSha1 = Convert.ToHexString(SHA1.HashData(Encoding.ASCII.GetBytes("abc"))), "native stored SHA-1 matches known bytes")
