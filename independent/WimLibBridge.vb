@@ -35,6 +35,29 @@ Namespace IndependentDismGui
         Private Delegate Function GetErrorString(code As Integer) As IntPtr
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function GetVersion() As UInteger
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function ReferenceResourceFiles(handle As IntPtr, paths As IntPtr, count As UInteger, refFlags As Integer, openFlags As Integer) As Integer
+
+        Private Shared Sub AttachParts(archive As WimReadArchive, library As IntPtr, handle As IntPtr, errorText As GetErrorString, openFlags As Integer)
+            If archive.Paths.Count = 1 Then Return
+            Dim attach = Marshal.GetDelegateForFunctionPointer(Of ReferenceResourceFiles)(NativeLibrary.GetExport(library, "wimlib_reference_resource_files"))
+            Dim number = archive.Paths.Count - 1
+            Dim pointers(number - 1) As IntPtr
+            Dim vector = Marshal.AllocHGlobal(number * IntPtr.Size)
+            Try
+                For i As Integer = 0 To number - 1
+                    pointers(i) = Marshal.StringToHGlobalUni(archive.Paths(i + 1))
+                    Marshal.WriteIntPtr(vector, i * IntPtr.Size, pointers(i))
+                Next
+                Dim rc = attach(handle, vector, CUInt(number), 0, openFlags)
+                If rc <> 0 Then Throw NativeFailure("reference SWM parts", rc, errorText)
+            Finally
+                For Each ptr In pointers
+                    If ptr <> IntPtr.Zero Then Marshal.FreeHGlobal(ptr)
+                Next
+                Marshal.FreeHGlobal(vector)
+            End Try
+        End Sub
 
         Private Shared ReadOnly Fields As String(,) = {
             {"Name", "NAME"},
@@ -276,8 +299,8 @@ Namespace IndependentDismGui
             SyncLock NativeGate
                 cancellation.ThrowIfCancellationRequested()
                 Dim absolutePath = Path.GetFullPath(image)
-                Using source As New FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read)
-                    Dim count = ReadImageCount(source)
+                Using source As New WimReadArchive(absolutePath)
+                    Dim count = source.ImageCount
                     Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
                     If Not File.Exists(dll) Then Throw New FileNotFoundException("Architecture-specific wimlib DLL is not installed.", dll)
                     Dim library = NativeLibrary.Load(dll)
@@ -293,14 +316,16 @@ Namespace IndependentDismGui
                         If rc <> 0 Then Throw NativeFailure("initialization", rc, errorText)
                         Try
                             Dim handle As IntPtr = IntPtr.Zero
-                            ' Check the optional integrity table and reject split archives.
-                            rc = open(absolutePath, 3, handle, callback, IntPtr.Zero)
+                            ' Check the optional integrity table of the first part.
+                            rc = open(absolutePath, 1, handle, callback, IntPtr.Zero)
                             If rc <> 0 Then
                                 cancellation.ThrowIfCancellationRequested()
                                 Throw NativeFailure("integrity table/open", rc, errorText)
                             End If
                             If handle = IntPtr.Zero Then Throw New IOException("wimlib returned an empty handle.")
                             Try
+                                cancellation.ThrowIfCancellationRequested()
+                                AttachParts(source, library, handle, errorText, 1)
                                 cancellation.ThrowIfCancellationRequested()
                                 rc = verify(handle, 0)
                                 cancellation.ThrowIfCancellationRequested()
@@ -386,30 +411,19 @@ Namespace IndependentDismGui
         Private Shared Function WithImage(Of T)(image As String, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
             SyncLock NativeGate
                 Dim absolutePath = Path.GetFullPath(image)
-                Using stream As New FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read)
-                    Return ReadNative(absolutePath, ReadImageCount(stream), operation)
+                Using archive As New WimReadArchive(absolutePath)
+                    Return ReadNative(archive, operation)
                 End Using
             End SyncLock
         End Function
 
         Friend Shared Function ReadImageCount(source As Stream) As Integer
-            If source.Length < 48 Then Throw New InvalidDataException("Truncated WIM header.")
-            source.Position = 0
-            Using reader As New BinaryReader(source, Encoding.UTF8, True)
-                If BitConverter.ToString(reader.ReadBytes(8)) <> "4D-53-57-49-4D-00-00-00" Then Throw New InvalidDataException("Unsupported WIM header.")
-                Dim headerSize = reader.ReadUInt32()
-                If headerSize < 48UI OrElse CLng(headerSize) > source.Length Then Throw New InvalidDataException("Invalid WIM header length.")
-                source.Position = 40
-                Dim part = reader.ReadUInt16()
-                Dim parts = reader.ReadUInt16()
-                If part <> 1US OrElse parts <> 1US Then Throw New InvalidDataException("Split WIM inspection is not implemented in this preview.")
-                Dim count = reader.ReadUInt32()
-                If count = 0UI OrElse count > 100000UI Then Throw New InvalidDataException("Unexpected WIM image count.")
-                Return CInt(count)
-            End Using
+            Dim header = WimReadArchive.ReadHeader(source)
+            If header.PartNumber <> 1 OrElse header.TotalParts <> 1 Then Throw New InvalidDataException("Use the complete SWM archive scope for split images.")
+            Return WimReadArchive.ValidateImageCount(header.ImageCount)
         End Function
 
-        Private Shared Function ReadNative(Of T)(image As String, count As Integer, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
+        Private Shared Function ReadNative(Of T)(archive As WimReadArchive, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
             Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
             If Not File.Exists(dll) Then Throw New FileNotFoundException("Architecture-specific wimlib DLL is not installed.", dll)
             Dim library = NativeLibrary.Load(dll)
@@ -423,11 +437,12 @@ Namespace IndependentDismGui
                 If rc <> 0 Then Throw NativeFailure("initialization", rc, errorText)
                 Try
                     Dim handle As IntPtr = IntPtr.Zero
-                    rc = openImage(image, 0, handle)
+                    rc = openImage(archive.Paths(0), 0, handle)
                     If rc <> 0 Then Throw NativeFailure("open", rc, errorText)
                     If handle = IntPtr.Zero Then Throw New IOException("wimlib returned an empty handle.")
                     Try
-                        Return operation(library, handle, errorText, count)
+                        AttachParts(archive, library, handle, errorText, 0)
+                        Return operation(library, handle, errorText, archive.ImageCount)
                     Finally
                         freeImage(handle)
                     End Try
