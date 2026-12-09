@@ -25,6 +25,9 @@ function Write-Ascii([string]$folder,[string]$name,[string]$value) {
     [IO.File]::WriteAllText((Join-Path $folder $name),$value,[Text.Encoding]::ASCII)
 }
 Write-Ascii $left 'data.txt' 'abc'
+$nested = Join-Path $left 'nested'
+New-Item -ItemType Directory -Path $nested | Out-Null
+Write-Ascii $nested 'child.txt' 'nested payload'
 [IO.File]::WriteAllBytes((Join-Path $left 'binary.bin'),[byte[]](0,10,13,26,255,128,10))
 Write-Ascii $right 'data.txt' 'xyz'
 Write-Ascii $left 'left.txt' 'left'
