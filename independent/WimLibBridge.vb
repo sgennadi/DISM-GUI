@@ -9,7 +9,7 @@ Namespace IndependentDismGui
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Sub FreeWim(handle As IntPtr)
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
-        Private Delegate Function GetXml(handle As IntPtr, ByRef buffer As IntPtr, ByRef size As UIntPtr) As Integer
+        Private Delegate Function ImageName(handle As IntPtr, index As Integer) As IntPtr
 
         Public Shared Function ReadMetadata(image As String) As String
             Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
@@ -18,18 +18,13 @@ Namespace IndependentDismGui
             Try
                 Dim open = Marshal.GetDelegateForFunctionPointer(Of OpenWim)(NativeLibrary.GetExport(library, "wimlib_open_wim"))
                 Dim free = Marshal.GetDelegateForFunctionPointer(Of FreeWim)(NativeLibrary.GetExport(library, "wimlib_free"))
-                Dim xml = Marshal.GetDelegateForFunctionPointer(Of GetXml)(NativeLibrary.GetExport(library, "wimlib_get_xml_data"))
+                Dim name = Marshal.GetDelegateForFunctionPointer(Of ImageName)(NativeLibrary.GetExport(library, "wimlib_get_image_name"))
                 Dim handle As IntPtr = IntPtr.Zero
                 Dim rc = open(image, 0, handle)
                 If rc <> 0 Then Throw New IOException("wimlib open error: " & rc)
                 Try
-                    Dim buffer As IntPtr = IntPtr.Zero
-                    Dim size As UIntPtr
-                    rc = xml(handle, buffer, size)
-                    If rc <> 0 Then Throw New IOException("wimlib XML error: " & rc)
-                    If size.ToUInt64() > 67108864UL OrElse size.ToUInt64() Mod 2UL <> 0UL Then Throw New IOException("Unexpected XML size.")
-                    If buffer = IntPtr.Zero Then Throw New IOException("Missing XML buffer.")
-                    Return Marshal.PtrToStringUni(buffer, CInt(size.ToUInt64() \ 2UL)).Trim(ChrW(&HFEFF), ChrW(0))
+                    Dim firstName = name(handle, 1)
+                    Return "Image 1: " & If(firstName = IntPtr.Zero, "(unnamed or absent)", Marshal.PtrToStringUni(firstName))
                 Finally
                     free(handle)
                 End Try
