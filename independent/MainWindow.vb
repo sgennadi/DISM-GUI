@@ -11,7 +11,7 @@ Namespace IndependentDismGui
     Public NotInheritable Class MainWindow
         Inherits Form
 
-        Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM or ESD image"}
+        Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM, ESD or first SWM part"}
         Private ReadOnly output As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False}
         Private ReadOnly inspectButton As New Button() With {.Text = "Inspect image", .AutoSize = True}
         Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Fill}
@@ -77,16 +77,21 @@ Namespace IndependentDismGui
             AddHandler FormClosing, AddressOf CancelVerificationOnClose
         End Sub
 
+        Private Shared Function IsSupportedImage(path As String) As Boolean
+            Dim ext = IO.Path.GetExtension(path)
+            Return String.Equals(ext, ".wim", StringComparison.OrdinalIgnoreCase) OrElse String.Equals(ext, ".esd", StringComparison.OrdinalIgnoreCase) OrElse String.Equals(ext, ".swm", StringComparison.OrdinalIgnoreCase)
+        End Function
+
         Private Sub BrowseImage(sender As Object, e As EventArgs)
-            Using dialog As New OpenFileDialog() With {.Filter = "Windows images|*.wim;*.esd|All files|*.*", .CheckFileExists = True}
+            Using dialog As New OpenFileDialog() With {.Filter = "Windows images|*.wim;*.esd;*.swm|All files|*.*", .CheckFileExists = True}
                 If dialog.ShowDialog(Me) = DialogResult.OK Then imagePath.Text = dialog.FileName
             End Using
         End Sub
 
         Private Async Sub InspectImage(sender As Object, e As EventArgs)
             Dim selected = imagePath.Text.Trim()
-            If Not String.Equals(Path.GetExtension(selected), ".wim", StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(Path.GetExtension(selected), ".esd", StringComparison.OrdinalIgnoreCase) Then
-                MessageBox.Show(Me, "Select a WIM or ESD image.")
+            If Not IsSupportedImage(selected) Then
+                MessageBox.Show(Me, "Select a WIM, ESD or first SWM part.")
                 Return
             End If
             If Not File.Exists(selected) Then
@@ -142,8 +147,8 @@ Namespace IndependentDismGui
 
         Private Async Sub OpenWim360(sender As Object, e As EventArgs)
             Dim selected = imagePath.Text.Trim()
-            If Not File.Exists(selected) OrElse (Not String.Equals(Path.GetExtension(selected), ".wim", StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(Path.GetExtension(selected), ".esd", StringComparison.OrdinalIgnoreCase)) Then
-                MessageBox.Show(Me, "Select an existing WIM or ESD image.", "WIM 360", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            If Not File.Exists(selected) OrElse (Not IsSupportedImage(selected)) Then
+                MessageBox.Show(Me, "Select an existing WIM, ESD or first SWM part.", "WIM 360", MessageBoxButtons.OK, MessageBoxIcon.Information)
                 Return
             End If
             inspectButton.Enabled = False
@@ -194,11 +199,11 @@ Namespace IndependentDismGui
                 Return
             End If
             Dim selected = imagePath.Text.Trim()
-            If Not File.Exists(selected) OrElse (Not String.Equals(Path.GetExtension(selected), ".wim", StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(Path.GetExtension(selected), ".esd", StringComparison.OrdinalIgnoreCase)) Then
-                MessageBox.Show(Me, "Select an existing WIM or ESD image.", "Verify image", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            If Not File.Exists(selected) OrElse (Not IsSupportedImage(selected)) Then
+                MessageBox.Show(Me, "Select an existing WIM, ESD or first SWM part.", "Verify image", MessageBoxButtons.OK, MessageBoxIcon.Information)
                 Return
             End If
-            Dim choice = MessageBox.Show(Me, "Yes: verify WIM resources and the integrity table, if present, using wimlib." & Environment.NewLine & "No: calculate the SHA-256 fingerprint of the entire archive." & Environment.NewLine & "Cancel: do not run either operation.", "Verification mode", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question)
+            Dim choice = MessageBox.Show(Me, "Yes: verify WIM resources and the integrity table, if present, using wimlib." & Environment.NewLine & "No: calculate the SHA-256 fingerprint of each physical archive file." & Environment.NewLine & "Cancel: do not run either operation.", "Verification mode", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question)
             If choice = DialogResult.Cancel Then Return
             Dim tokenSource As New CancellationTokenSource()
             verificationCancellation = tokenSource
@@ -217,8 +222,7 @@ Namespace IndependentDismGui
                     Dim count = Await Task.Run(Function() WimLibBridge.VerifyIntegrity(selected, tokenSource.Token))
                     result = "WIM resource verification passed." & Environment.NewLine & "Image indexes: " & count & Environment.NewLine & "The WIM integrity table was checked if present." & Environment.NewLine & "This is not a trusted-source authenticity check."
                 Else
-                    Dim digest = Await ComputeArchiveHashAsync(selected, tokenSource.Token)
-                    result = "Archive SHA-256: " & digest & Environment.NewLine & "This is a fingerprint of the complete archive, not its individual files or a verification against an expected value."
+                    result = Await ComputeArchiveHashAsync(selected, tokenSource.Token)
                 End If
                 tokenSource.Token.ThrowIfCancellationRequested()
                 output.Text = "Source: " & selected & Environment.NewLine & result
@@ -244,15 +248,27 @@ Namespace IndependentDismGui
         End Sub
 
         Private Shared Async Function ComputeArchiveHashAsync(image As String, cancellation As CancellationToken) As Task(Of String)
-            Using stream As New FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read, 1048576, FileOptions.Asynchronous Or FileOptions.SequentialScan)
-                Using algorithm = SHA256.Create()
-                    Dim digest = Await algorithm.ComputeHashAsync(stream, cancellation).ConfigureAwait(False)
-                    Return Convert.ToHexString(digest)
-                End Using
+            Dim report As New System.Text.StringBuilder()
+            Using archive As New WimReadArchive(image)
+                For Each partPath In archive.Paths
+                    cancellation.ThrowIfCancellationRequested()
+                    Using stream As New FileStream(partPath, FileMode.Open, FileAccess.Read, FileShare.Read, 1048576, FileOptions.Asynchronous Or FileOptions.SequentialScan)
+                        Dim digest = Await SHA256.HashDataAsync(stream, cancellation).ConfigureAwait(False)
+                        report.AppendLine(Path.GetFileName(partPath) & " SHA-256: " & Convert.ToHexString(digest))
+                    End Using
+                Next
             End Using
+            cancellation.ThrowIfCancellationRequested()
+            report.Append("Physical archive fingerprints only; no comparison against expected hashes or file-level verification.")
+            Return report.ToString()
         End Function
 
         Private Shared Function InspectWithEngine(image As String, mode As String) As String
+            If String.Equals(Path.GetExtension(image), ".swm", StringComparison.OrdinalIgnoreCase) Then
+                If mode = "DISM" Then Throw New NotSupportedException("Select Auto or wimlib for split SWM inspection.")
+                ' Never substitute first-part DISM metadata for validated multipart inspection.
+                Return "Engine: wimlib (complete SWM set)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
+            End If
             ' Native preview reads per-index XML metadata; DISM remains the complementary inventory.
             ' Auto keeps the existing DISM inventory until native runtime parity is validated.
             If mode = "wimlib (preview)" Then
