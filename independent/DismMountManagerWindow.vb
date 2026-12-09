@@ -201,20 +201,26 @@ Namespace IndependentDismGui
                                                        If busy Then progressBar.Value = Math.Max(0, Math.Min(100, percent))
                                                    End Sub)
             Try
-                Render(Await Task.Run(Function() operation(report)))
-                status.Text = caption & " completed. " & status.Text
-            Catch ex As Exception
-                Dim detail = ex.Message
-                currentRecords = Array.Empty(Of DismMountRecord)()
-                grid.Rows.Clear()
+                Dim failure As Exception = Nothing
                 Try
-                    Render(Await Task.Run(Function() DismNativeInventory.GetMountRecords()))
-                Catch
+                    Render(Await Task.Run(Function() operation(report)))
+                    status.Text = caption & " completed. " & status.Text
+                Catch ex As Exception
+                    failure = ex
+                End Try
+                ' VB does not permit Await in a Catch block.
+                If failure IsNot Nothing Then
                     currentRecords = Array.Empty(Of DismMountRecord)()
                     grid.Rows.Clear()
-                End Try
-                status.Text = caption & " failed or could not be verified. Refresh before retrying."
-                MessageBox.Show(Me, detail, "DISM API", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                    Try
+                        Render(Await Task.Run(Function() DismNativeInventory.GetMountRecords()))
+                    Catch
+                        currentRecords = Array.Empty(Of DismMountRecord)()
+                        grid.Rows.Clear()
+                    End Try
+                    status.Text = caption & " failed or could not be verified. Refresh before retrying."
+                    MessageBox.Show(Me, failure.Message, "DISM API", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                End If
             Finally
                 progressBar.Visible = False
                 busy = False
