@@ -15,9 +15,13 @@ Namespace IndependentDismGui
         Private ReadOnly summary As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True}
         Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText}
         Private ReadOnly swapButton As New Button() With {.Text = "Swap", .AutoSize = True}
+        Private ReadOnly browseLeft As New Button() With {.Text = "Browse left", .AutoSize = True}
+        Private ReadOnly browseRight As New Button() With {.Text = "Browse right", .AutoSize = True}
+        Private ReadOnly sourcePath As String
         Private updating As Boolean
 
         Public Sub New(source As String, inventory As IReadOnlyList(Of Wim360Index))
+            sourcePath = source
             Text = "WIM 360 - Metadata comparison"
             StartPosition = FormStartPosition.CenterParent
             AutoScaleMode = AutoScaleMode.Dpi
@@ -32,7 +36,7 @@ Namespace IndependentDismGui
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             Dim sourceLabel As New Label() With {.Text = source, .Dock = DockStyle.Fill, .AutoSize = False, .AutoEllipsis = True, .Height = 24}
             layout.Controls.Add(sourceLabel, 0, 0)
-            Dim pick As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 5}
+            Dim pick As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 7}
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
@@ -42,7 +46,11 @@ Namespace IndependentDismGui
             pick.Controls.Add(leftIndex, 1, 0)
             pick.Controls.Add(New Label() With {.Text = "Right index", .AutoSize = True, .Anchor = AnchorStyles.Left}, 2, 0)
             pick.Controls.Add(rightIndex, 3, 0)
+            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             pick.Controls.Add(swapButton, 4, 0)
+            pick.Controls.Add(browseLeft, 5, 0)
+            pick.Controls.Add(browseRight, 6, 0)
             layout.Controls.Add(pick, 0, 1)
             Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3}
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
@@ -80,7 +88,17 @@ Namespace IndependentDismGui
             AddHandler filter.SelectedIndexChanged, AddressOf RefreshComparison
             AddHandler searchBox.TextChanged, AddressOf RefreshComparison
             AddHandler swapButton.Click, AddressOf SwapIndexes
+            AddHandler browseLeft.Click, Sub(sender, e) BrowseIndex(leftIndex)
+            AddHandler browseRight.Click, Sub(sender, e) BrowseIndex(rightIndex)
             RefreshComparison(Me, EventArgs.Empty)
+        End Sub
+
+        Private Sub BrowseIndex(selector As ComboBox)
+            Dim selected = TryCast(selector.SelectedItem, Wim360Index)
+            If selected Is Nothing Then Return
+            Using dialog As New WimDirectoryWindow(sourcePath, selected.Index)
+                dialog.ShowDialog(Me)
+            End Using
         End Sub
 
         Private Sub SwapIndexes(sender As Object, e As EventArgs)

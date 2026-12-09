@@ -17,3 +17,7 @@ The native DLL is not packaged by CI. Install only a trusted architecture-matche
 ## WIM 360 metadata comparison
 
 Open a WIM/ESD and select WIM 360 to read a single native metadata inventory. Compare any two indexes in the same image, swap direction, filter by matching/differing/missing properties or search values. Missing values are not evidence of equality. The view compares XML metadata only, not actual files, packages, drivers or hashes. Requires the matching external wimlib DLL; no image mount or write is performed.
+
+## Native file browser (preview)
+
+Use Browse left or Browse right in WIM 360 to list a selected index's directory contents directly through the public wimlib directory iterator. Double-click regular directories, use Up or Refresh, and filter by name. Lists are capped at 10,000 entries per folder and explicitly marked partial; reparse points are not followed. No extraction, mount, filesystem writes, data hashes or file contents comparison are performed. Native Windows ABI and real-image tests remain required.

@@ -9,6 +9,13 @@ Namespace IndependentDismGui
     Friend NotInheritable Class WimLibBridge
         Private Const ReadOnlyInitFlags As Integer = 2
         Private Shared ReadOnly NativeGate As New Object()
+        Private Const ChildrenOnly As Integer = 2
+        Private Const MaxDirectoryEntries As Integer = 10000
+
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function DirectoryCallback(entry As IntPtr, context As IntPtr) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function IterateDirectory(handle As IntPtr, index As Integer, <MarshalAs(UnmanagedType.LPWStr)> directory As String, flags As Integer, callback As DirectoryCallback, context As IntPtr) As Integer
 
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function OpenWim(<MarshalAs(UnmanagedType.LPWStr)> path As String, flags As Integer, ByRef handle As IntPtr) As Integer
@@ -63,10 +70,70 @@ Namespace IndependentDismGui
         End Function
 
         Public Shared Function ReadInventory(image As String) As IReadOnlyList(Of Wim360Index)
+            Return WithImage(Of IReadOnlyList(Of Wim360Index))(image, AddressOf InventoryFromHandle)
+        End Function
+
+        Private Shared Function InventoryFromHandle(library As IntPtr, handle As IntPtr, errorText As GetErrorString, count As Integer) As IReadOnlyList(Of Wim360Index)
+            Dim getProperty = Marshal.GetDelegateForFunctionPointer(Of GetImageProperty)(NativeLibrary.GetExport(library, "wimlib_get_image_property"))
+            Dim result As New List(Of Wim360Index)()
+            For index As Integer = 1 To count
+                Dim properties As New Dictionary(Of String, String)(StringComparer.Ordinal)
+                For field As Integer = 0 To Fields.GetLength(0) - 1
+                    Dim value = ReadProperty(handle, index, Fields(field, 1), getProperty)
+                    If Fields(field, 1) = "WINDOWS/ARCH" Then value = ArchitectureName(value)
+                    properties.Add(Fields(field, 0), value)
+                Next
+                result.Add(New Wim360Index(index, properties))
+            Next
+            Return result.AsReadOnly()
+        End Function
+
+        Public Shared Function ListDirectory(image As String, index As Integer, directory As String) As WimDirectoryListing
+            Return WithImage(Of WimDirectoryListing)(image, Function(library, handle, errorText, count)
+                If index < 1 OrElse index > count Then Throw New ArgumentOutOfRangeException(NameOf(index))
+                Dim iterate = Marshal.GetDelegateForFunctionPointer(Of IterateDirectory)(NativeLibrary.GetExport(library, "wimlib_iterate_dir_tree"))
+                Dim entries As New List(Of WimDirectoryEntry)()
+                Dim truncated As Boolean = False
+                Dim callbackError As Exception = Nothing
+                Dim callback As DirectoryCallback =
+                    Function(entry As IntPtr, context As IntPtr) As Integer
+                        Try
+                            If entries.Count >= MaxDirectoryEntries Then
+                                truncated = True
+                                Return 1
+                            End If
+                            If entry = IntPtr.Zero Then Throw New InvalidDataException("Empty directory entry.")
+                            ' Only the stable leading fields of wimlib_dir_entry are used:
+                            ' filename, dos_name, full_path, depth, security_descriptor,
+                            ' security_descriptor_size, then 32-bit file attributes.
+                            Dim filename = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry))
+                            Dim fullPath = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry, 2 * IntPtr.Size))
+                            Dim attributes = Marshal.ReadInt32(entry, 6 * IntPtr.Size)
+                            If String.IsNullOrEmpty(filename) OrElse String.IsNullOrEmpty(fullPath) Then Throw New InvalidDataException("Invalid directory entry.")
+                            entries.Add(New WimDirectoryEntry(filename, fullPath, (attributes And &H10) <> 0, (attributes And &H400) <> 0))
+                            Return 0
+                        Catch ex As Exception
+                            callbackError = ex
+                            Return 1
+                        End Try
+                    End Function
+                Dim rc = iterate(handle, index, directory, ChildrenOnly, callback, IntPtr.Zero)
+                GC.KeepAlive(callback)
+                If callbackError IsNot Nothing Then Throw New IOException("Failed to read directory metadata.", callbackError)
+                If rc <> 0 AndAlso Not truncated Then Throw NativeFailure("directory listing", rc, errorText)
+                entries.Sort(Function(a, b)
+                                 Dim order = b.IsDirectory.CompareTo(a.IsDirectory)
+                                 Return If(order <> 0, order, StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name))
+                             End Function)
+                Return New WimDirectoryListing(entries.AsReadOnly(), truncated)
+            End Function)
+        End Function
+
+        Private Shared Function WithImage(Of T)(image As String, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
             SyncLock NativeGate
                 Dim absolutePath = Path.GetFullPath(image)
                 Using stream As New FileStream(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read)
-                    Return ReadNative(absolutePath, ReadImageCount(stream))
+                    Return ReadNative(absolutePath, ReadImageCount(stream), operation)
                 End Using
             End SyncLock
         End Function
@@ -88,7 +155,7 @@ Namespace IndependentDismGui
             End Using
         End Function
 
-        Private Shared Function ReadNative(image As String, count As Integer) As IReadOnlyList(Of Wim360Index)
+        Private Shared Function ReadNative(Of T)(image As String, count As Integer, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
             Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
             If Not File.Exists(dll) Then Throw New FileNotFoundException("Architecture-specific wimlib DLL is not installed.", dll)
             Dim library = NativeLibrary.Load(dll)
@@ -97,7 +164,6 @@ Namespace IndependentDismGui
                 Dim cleanup = Marshal.GetDelegateForFunctionPointer(Of GlobalCleanup)(NativeLibrary.GetExport(library, "wimlib_global_cleanup"))
                 Dim openImage = Marshal.GetDelegateForFunctionPointer(Of OpenWim)(NativeLibrary.GetExport(library, "wimlib_open_wim"))
                 Dim freeImage = Marshal.GetDelegateForFunctionPointer(Of FreeWim)(NativeLibrary.GetExport(library, "wimlib_free"))
-                Dim getProperty = Marshal.GetDelegateForFunctionPointer(Of GetImageProperty)(NativeLibrary.GetExport(library, "wimlib_get_image_property"))
                 Dim errorText = Marshal.GetDelegateForFunctionPointer(Of GetErrorString)(NativeLibrary.GetExport(library, "wimlib_get_error_string"))
                 Dim rc = init(ReadOnlyInitFlags)
                 If rc <> 0 Then Throw NativeFailure("initialization", rc, errorText)
@@ -107,17 +173,7 @@ Namespace IndependentDismGui
                     If rc <> 0 Then Throw NativeFailure("open", rc, errorText)
                     If handle = IntPtr.Zero Then Throw New IOException("wimlib returned an empty handle.")
                     Try
-                        Dim result As New List(Of Wim360Index)()
-                        For index As Integer = 1 To count
-                            Dim properties As New Dictionary(Of String, String)(StringComparer.Ordinal)
-                            For field As Integer = 0 To Fields.GetLength(0) - 1
-                                Dim value = ReadProperty(handle, index, Fields(field, 1), getProperty)
-                                If Fields(field, 1) = "WINDOWS/ARCH" Then value = ArchitectureName(value)
-                                properties.Add(Fields(field, 0), value)
-                            Next
-                            result.Add(New Wim360Index(index, properties))
-                        Next
-                        Return result.AsReadOnly()
+                        Return operation(library, handle, errorText, count)
                     Finally
                         freeImage(handle)
                     End Try
