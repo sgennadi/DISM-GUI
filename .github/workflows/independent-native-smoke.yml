@@ -1,0 +1,44 @@
+name: Independent native WIM smoke tests
+on:
+  push:
+    branches: [feature/independent-net11-reimplementation]
+    paths: ['independent/**', 'tests/independent-native/**', '.github/workflows/independent-native-smoke.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  native:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rid: win-x64
+            arch: x64
+            runner: windows-2025
+            package: x86_64
+            sha256: 2f446d6fa3866582175f1a22a7be198eeee0aec7aba5b4e04ad25c99eae2d265
+          - rid: win-x86
+            arch: x86
+            runner: windows-2025
+            package: i686
+            sha256: 3739eb2291b9a86d2fcc2914c4b2b53317c045de214782e46588ed8350371905
+          - rid: win-arm64
+            arch: arm64
+            runner: windows-11-arm
+            package: aarch64
+            sha256: 2c2e3e50cf21bfdd4ffd693b5052b231aa04a10c85f218ae61eb5a031dfcdd8f
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - name: Run native smoke test against real WIM
+        shell: pwsh
+        env:
+          PACKAGE_ARCH: ${{ matrix.package }}
+          PACKAGE_SHA256: ${{ matrix.sha256 }}
+          TARGET_RID: ${{ matrix.rid }}
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: ./tests/independent-native/Run-Smoke.ps1

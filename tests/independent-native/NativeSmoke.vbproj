@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net11.0</TargetFramework>
+    <RootNamespace></RootNamespace>
+    <OptionStrict>On</OptionStrict>
+    <StartupObject>NativeSmoke.Program</StartupObject>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../independent/WimLibBridge.vb" Link="WimLibBridge.vb" />
+    <Compile Include="../../independent/Wim360Model.vb" Link="Wim360Model.vb" />
+    <Compile Include="../../independent/WimDirectoryModel.vb" Link="WimDirectoryModel.vb" />
+    <Compile Include="../../independent/WimTreeComparison.vb" Link="WimTreeComparison.vb" />
+  </ItemGroup>
+</Project>

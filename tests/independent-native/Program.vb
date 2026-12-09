@@ -1,0 +1,61 @@
+Imports System
+Imports System.IO
+Imports System.Linq
+Imports System.Threading
+Imports System.Security.Cryptography
+Imports System.Text
+Imports IndependentDismGui
+
+Namespace NativeSmoke
+    Module Program
+        Private Sub Require(ok As Boolean, label As String)
+            If Not ok Then Throw New InvalidOperationException("FAIL: " & label)
+            Console.WriteLine("PASS: " & label)
+        End Sub
+
+        Private Function Digest(path As String) As String
+            Using stream = File.OpenRead(path)
+                Return Convert.ToHexString(SHA256.HashData(stream))
+            End Using
+        End Function
+
+        Sub Main(args As String())
+            If args.Length <> 2 Then Throw New ArgumentException("Expected fixture and corrupt copy.")
+            Dim image = args(0)
+            Dim before = Digest(image)
+            Dim inventory = WimLibBridge.ReadInventory(image)
+            Require(inventory.Count = 2, "two indexes")
+            Dim entries = WimLibBridge.ListDirectory(image, 1, "\").Entries
+            Dim data = entries.Single(Function(e) e.Name = "data.txt")
+            Require(data.DefaultSize.GetValueOrDefault(-1L) = 3L, "default stream byte length")
+            Require(data.StoredSha1 = Convert.ToHexString(SHA1.HashData(Encoding.ASCII.GetBytes("abc"))), "native stored SHA-1 matches known bytes")
+            Require(data.NamedStreams.GetValueOrDefault(-1) = 0, "named stream count")
+            Dim result = WimLibBridge.CompareTrees(image, 1, 2, True, CancellationToken.None)
+            Require(Not result.LeftTruncated AndAlso Not result.RightTruncated, "complete tree")
+            Require(result.Rows.Any(Function(row) row.Path.EndsWith("\left.txt", StringComparison.Ordinal) AndAlso row.Status = "Left only"), "left only")
+            Require(result.Rows.Any(Function(row) row.Path.EndsWith("\right.txt", StringComparison.Ordinal) AndAlso row.Status = "Right only"), "right only")
+            Require(result.Rows.Any(Function(row) row.Path.EndsWith("\data.txt", StringComparison.Ordinal) AndAlso row.Status = "Stored SHA-1 differs"), "same-length content change")
+            Require(result.Rows.Any(Function(row) row.Path.EndsWith("\same.txt", StringComparison.Ordinal) AndAlso row.Status = "Stored SHA-1 matches"), "stored hash match")
+            Require(result.Rows.Any(Function(row) row.Path.EndsWith("\length.txt", StringComparison.Ordinal) AndAlso row.Status = "Size differs"), "size change")
+            Require(WimLibBridge.VerifyIntegrity(image, CancellationToken.None) = 2, "native full verification")
+            Require(before = Digest(image), "source remains unchanged")
+            Dim rejected As Boolean = False
+            Try
+                WimLibBridge.VerifyIntegrity(args(1), CancellationToken.None)
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException
+                rejected = True
+            End Try
+            Require(rejected, "corrupt copy rejected")
+            Using cancelled As New CancellationTokenSource()
+                cancelled.Cancel()
+                Dim observed As Boolean = False
+                Try
+                    WimLibBridge.VerifyIntegrity(image, cancelled.Token)
+                Catch ex As OperationCanceledException
+                    observed = True
+                End Try
+                Require(observed, "cancellation honored")
+            End Using
+        End Sub
+    End Module
+End Namespace
