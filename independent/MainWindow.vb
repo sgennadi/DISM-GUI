@@ -3,6 +3,8 @@ Imports System.Diagnostics
 Imports System.Drawing
 Imports System.IO
 Imports System.Threading.Tasks
+Imports System.Threading
+Imports System.Security.Cryptography
 Imports System.Windows.Forms
 
 Namespace IndependentDismGui
@@ -16,6 +18,8 @@ Namespace IndependentDismGui
         Private ReadOnly mountsButton As New Button() With {.Text = "Mounted images", .AutoSize = True}
         Private ReadOnly browseButton As New Button() With {.Text = "Browse...", .AutoSize = True}
         Private ReadOnly wim360Button As New Button() With {.Text = "WIM 360", .AutoSize = True}
+        Private ReadOnly verifyButton As New Button() With {.Text = "Verify / SHA-256", .AutoSize = True}
+        Private verificationCancellation As CancellationTokenSource
         Private ReadOnly copyButton As New Button() With {.Text = "Copy output", .AutoSize = True}
         Private ReadOnly status As New Label() With {.Text = "Ready. Read-only image inspection.", .Dock = DockStyle.Fill, .AutoEllipsis = True}
 
@@ -45,13 +49,15 @@ Namespace IndependentDismGui
             controls.Controls.Add(engine, 4, 0)
             root.Controls.Add(controls, 0, 0)
             root.Controls.Add(output, 0, 1)
-            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3}
+            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             footer.Controls.Add(status, 0, 0)
             footer.Controls.Add(wim360Button, 1, 0)
-            footer.Controls.Add(copyButton, 2, 0)
+            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            footer.Controls.Add(verifyButton, 2, 0)
+            footer.Controls.Add(copyButton, 3, 0)
             root.Controls.Add(footer, 0, 2)
             AddHandler copyButton.Click, Sub(sender, e)
                                              If output.TextLength > 0 Then
@@ -67,6 +73,8 @@ Namespace IndependentDismGui
             AddHandler inspectButton.Click, AddressOf InspectImage
             AddHandler mountsButton.Click, AddressOf InspectMounts
             AddHandler wim360Button.Click, AddressOf OpenWim360
+            AddHandler verifyButton.Click, AddressOf OpenVerification
+            AddHandler FormClosing, AddressOf CancelVerificationOnClose
         End Sub
 
         Private Sub BrowseImage(sender As Object, e As EventArgs)
@@ -89,6 +97,7 @@ Namespace IndependentDismGui
             inspectButton.Enabled = False
             mountsButton.Enabled = False
             wim360Button.Enabled = False
+            verifyButton.Enabled = False
             engine.Enabled = False
             browseButton.Enabled = False
             imagePath.ReadOnly = True
@@ -104,6 +113,7 @@ Namespace IndependentDismGui
                 inspectButton.Enabled = True
                 mountsButton.Enabled = True
                 wim360Button.Enabled = True
+                verifyButton.Enabled = True
                 engine.Enabled = True
                 browseButton.Enabled = True
                 imagePath.ReadOnly = False
@@ -113,6 +123,7 @@ Namespace IndependentDismGui
         Private Async Sub InspectMounts(sender As Object, e As EventArgs)
             mountsButton.Enabled = False
             wim360Button.Enabled = False
+            verifyButton.Enabled = False
             inspectButton.Enabled = False
             status.Text = "Inspecting mounted images..."
             Try
@@ -124,6 +135,7 @@ Namespace IndependentDismGui
             Finally
                 mountsButton.Enabled = True
                 wim360Button.Enabled = True
+                verifyButton.Enabled = True
                 inspectButton.Enabled = True
             End Try
         End Sub
@@ -137,6 +149,7 @@ Namespace IndependentDismGui
             inspectButton.Enabled = False
             mountsButton.Enabled = False
             wim360Button.Enabled = False
+            verifyButton.Enabled = False
             browseButton.Enabled = False
             engine.Enabled = False
             imagePath.ReadOnly = True
@@ -158,12 +171,86 @@ Namespace IndependentDismGui
                     inspectButton.Enabled = True
                     mountsButton.Enabled = True
                     wim360Button.Enabled = True
+                verifyButton.Enabled = True
                     browseButton.Enabled = True
                     engine.Enabled = True
                     imagePath.ReadOnly = False
                 End If
             End Try
         End Sub
+
+        Private Sub CancelVerificationOnClose(sender As Object, e As FormClosingEventArgs)
+            If verificationCancellation Is Nothing Then Return
+            e.Cancel = True
+            verificationCancellation.Cancel()
+            status.Text = "Cancelling verification before closing..."
+        End Sub
+
+        Private Async Sub OpenVerification(sender As Object, e As EventArgs)
+            If verificationCancellation IsNot Nothing Then
+                verificationCancellation.Cancel()
+                verifyButton.Enabled = False
+                status.Text = "Cancelling verification..."
+                Return
+            End If
+            Dim selected = imagePath.Text.Trim()
+            If Not File.Exists(selected) OrElse (Not String.Equals(Path.GetExtension(selected), ".wim", StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(Path.GetExtension(selected), ".esd", StringComparison.OrdinalIgnoreCase)) Then
+                MessageBox.Show(Me, "Select an existing WIM or ESD image.", "Verify image", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                Return
+            End If
+            Dim choice = MessageBox.Show(Me, "Yes: verify WIM resources and the integrity table, if present, using wimlib." & Environment.NewLine & "No: calculate the SHA-256 fingerprint of the entire archive." & Environment.NewLine & "Cancel: do not run either operation.", "Verification mode", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Question)
+            If choice = DialogResult.Cancel Then Return
+            Dim tokenSource As New CancellationTokenSource()
+            verificationCancellation = tokenSource
+            inspectButton.Enabled = False
+            mountsButton.Enabled = False
+            wim360Button.Enabled = False
+            engine.Enabled = False
+            browseButton.Enabled = False
+            imagePath.ReadOnly = True
+            verifyButton.Text = "Cancel verify"
+            output.Clear()
+            status.Text = If(choice = DialogResult.Yes, "Verifying WIM resources...", "Calculating archive SHA-256...")
+            Try
+                Dim result As String
+                If choice = DialogResult.Yes Then
+                    Dim count = Await Task.Run(Function() WimLibBridge.VerifyIntegrity(selected, tokenSource.Token))
+                    result = "WIM resource verification passed." & Environment.NewLine & "Image indexes: " & count & Environment.NewLine & "The WIM integrity table was checked if present." & Environment.NewLine & "This is not a trusted-source authenticity check."
+                Else
+                    Dim digest = Await ComputeArchiveHashAsync(selected, tokenSource.Token)
+                    result = "Archive SHA-256: " & digest & Environment.NewLine & "This is a fingerprint of the complete archive, not its individual files or a verification against an expected value."
+                End If
+                tokenSource.Token.ThrowIfCancellationRequested()
+                output.Text = "Source: " & selected & Environment.NewLine & result
+                status.Text = "Verification operation finished."
+            Catch ex As OperationCanceledException
+                output.Text = "Cancelled. No verification result retained."
+                status.Text = "Cancelled."
+            Catch ex As Exception
+                output.Text = ex.ToString()
+                status.Text = "Verification failed."
+            Finally
+                verificationCancellation = Nothing
+                tokenSource.Dispose()
+                inspectButton.Enabled = True
+                mountsButton.Enabled = True
+                wim360Button.Enabled = True
+                engine.Enabled = True
+                browseButton.Enabled = True
+                imagePath.ReadOnly = False
+                verifyButton.Text = "Verify / SHA-256"
+                verifyButton.Enabled = True
+            End Try
+        End Sub
+
+        Private Shared Async Function ComputeArchiveHashAsync(image As String, cancellation As CancellationToken) As Task(Of String)
+            Using stream As New FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read, 1048576, FileOptions.Asynchronous Or FileOptions.SequentialScan)
+                Using algorithm = SHA256.Create()
+                    Dim digest = Await algorithm.ComputeHashAsync(stream, cancellation).ConfigureAwait(False)
+                    Return Convert.ToHexString(digest)
+                End Using
+            End Using
+        End Function
 
         Private Shared Function InspectWithEngine(image As String, mode As String) As String
             ' Native preview reads per-index XML metadata; DISM remains the complementary inventory.
