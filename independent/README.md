@@ -12,7 +12,7 @@ No stable release is authorized by this scaffold.
 
 The explicit wimlib mode reads image names, descriptions, architecture, edition, build, default language and file/directory counts and sizes where present. It does not mount or modify the image. Missing XML properties are marked as not recorded. Auto retains the existing DISM inventory and falls back to DISM if native loading or metadata reading fails.
 
-The native DLL is not packaged by CI. Install only a trusted architecture-matched libwim-15.dll beside the executable under native/x86, native/x64 or native/arm64. Runtime validation with actual WIM/ESD files and DLL distribution/license review are still required. Split WIM support is not implemented by this change.
+The native DLL is not packaged by CI. Install only a trusted architecture-matched libwim-15.dll beside the executable under native/x86, native/x64 or native/arm64. Runtime validation with actual WIM/ESD files and DLL distribution/license review are still required. See the split-WIM section below for the current SWM support.
 
 ## WIM 360 metadata comparison
 
@@ -33,3 +33,9 @@ The WIM 360 directory browser hashes selected regular files using the public wim
 ## Persistent directory browser (preview)
 
 The file browser uses one isolated directory worker with one open read-only WIM handle per window. Navigation and refresh request individual folders without repeatedly loading the archive. The worker retains a read lock; close the browser before editing the source. Missing or invalid folders report an error without ending the session. Cancelled or malformed responses terminate the worker; the next navigation starts a new session. Closing during an active operation cancels it and releases the worker before the window closes. Native smoke tests cover navigation, missing paths, worker reuse and lock release. Production-image performance has not yet been benchmarked.
+
+## Split WIM (SWM) inspection
+
+Select the first part (for example `install.swm`). The engine opens the numbered sibling parts (`install2.swm`, `install3.swm`, etc.) in the same directory, verifies their archive GUID, header version, part number and total part count, and holds all parts open without write or delete sharing during each native operation. The limit is 256 parts. Missing, mismatched or non-first parts are rejected. No filename globbing is used.
+
+Auto and wimlib support index metadata, persistent directory browsing, tree comparison, default-stream SHA-256 (including batches), native resource verification and individual physical-part SHA-256 fingerprints. Explicit DISM mode is not used for SWM. SWM is read-only; splitting, joining, editing, mounting and deployment are not implemented in this independent branch. Nonstandard part filenames and delta-WIM resource sets are not supported. The multipart smoke fixture exercises these functions and negative cases on x86, x64 and ARM64; the new multipart run must pass before considering release.
