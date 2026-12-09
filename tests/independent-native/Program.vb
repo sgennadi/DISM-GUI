@@ -20,6 +20,7 @@ Namespace NativeSmoke
         End Function
 
         Sub Main(args As String())
+            If WimNativeStreamWorker.TryRun(args) Then Return
             If args.Length <> 2 Then Throw New ArgumentException("Expected fixture and corrupt copy.")
             Dim image = args(0)
             Dim before = Digest(image)
@@ -30,6 +31,8 @@ Namespace NativeSmoke
             Require(data.DefaultSize.GetValueOrDefault(-1L) = 3L, "default stream byte length")
             Require(data.StoredSha1 = Convert.ToHexString(SHA1.HashData(Encoding.ASCII.GetBytes("abc"))), "native stored SHA-1 matches known bytes")
             Require(data.NamedStreams.GetValueOrDefault(-1) = 0, "named stream count")
+            Dim binary = entries.Single(Function(e) e.Name = "binary.bin")
+            Require(WimFileHash.ComputeAsync(image, 1, binary, CancellationToken.None).GetAwaiter().GetResult() = Convert.ToHexString(SHA256.HashData(New Byte() {0, 10, 13, 26, 255, 128, 10})), "binary stdout SHA-256 preserves all bytes")
             Require(WimFileHash.ComputeAsync(image, 1, data, CancellationToken.None).GetAwaiter().GetResult() = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes("abc"))), "fresh file SHA-256")
             Dim changed = WimLibBridge.ListDirectory(image, 2, "\").Entries.Single(Function(e) e.Name = "data.txt")
             Require(WimFileHash.ComputeAsync(image, 2, changed, CancellationToken.None).GetAwaiter().GetResult() = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes("xyz"))), "fresh changed-file SHA-256")

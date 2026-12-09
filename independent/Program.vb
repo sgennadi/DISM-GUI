@@ -4,7 +4,8 @@ Imports System.Windows.Forms
 Namespace IndependentDismGui
     Friend Module Program
         <STAThread>
-        Sub Main()
+        Sub Main(args As String())
+            If WimNativeStreamWorker.TryRun(args) Then Return
             Application.SetHighDpiMode(HighDpiMode.PerMonitorV2)
             Application.EnableVisualStyles()
             Application.SetCompatibleTextRenderingDefault(False)

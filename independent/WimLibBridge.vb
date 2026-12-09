@@ -8,7 +8,7 @@ Imports System.Runtime.InteropServices
 
 Namespace IndependentDismGui
     Friend NotInheritable Class WimLibBridge
-        Private Const ReadOnlyInitFlags As Integer = 2
+        Private Const ReadOnlyInitFlags As Integer = &H12 ' No privileges; case-sensitive image paths.
         Private Shared ReadOnly NativeGate As New Object()
         Private Const ChildrenOnly As Integer = 2
         Private Const MaxDirectoryEntries As Integer = 10000
@@ -250,6 +250,57 @@ Namespace IndependentDismGui
                 End Using
             End SyncLock
         End Function
+
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function ExtractPaths(handle As IntPtr, index As Integer, <MarshalAs(UnmanagedType.LPWStr)> target As String, paths As IntPtr, count As UIntPtr, flags As Integer) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function SetCrtMode(fd As Integer, mode As Integer) As Integer
+
+        Private Shared Sub EnableBinaryStdout()
+            ' The Windows distributions use either MSVCRT or UCRT.
+            ' This runs only in the dedicated, redirected worker process.
+            Dim enabled As Boolean = False
+            For Each name As String In New String() {"msvcrt.dll", "ucrtbase.dll"}
+                Dim runtime As IntPtr
+                If Not NativeLibrary.TryLoad(Path.Combine(Environment.SystemDirectory, name), runtime) Then Continue For
+                Try
+                    Dim address As IntPtr
+                    If NativeLibrary.TryGetExport(runtime, "_setmode", address) Then
+                        Dim setter = Marshal.GetDelegateForFunctionPointer(Of SetCrtMode)(address)
+                        If setter(1, &H8000) <> -1 Then enabled = True
+                    End If
+                Finally
+                    NativeLibrary.Free(runtime)
+                End Try
+            Next
+            If Not enabled Then Throw New IOException("Could not configure binary stdout in the native worker.")
+        End Sub
+
+        Friend Shared Sub StreamDefaultFile(image As String, index As Integer, imagePath As String)
+            If Not Console.IsOutputRedirected Then Throw New InvalidOperationException("Native file worker requires redirected stdout.")
+            If Not imagePath.StartsWith("\", StringComparison.Ordinal) OrElse imagePath.Length < 2 OrElse imagePath.IndexOf(ChrW(0)) >= 0 Then Throw New InvalidDataException("Invalid absolute image path.")
+            WithImage(Of Integer)(image, Function(library, handle, errorText, count)
+                If index < 1 OrElse index > count Then Throw New ArgumentOutOfRangeException(NameOf(index))
+                EnableBinaryStdout()
+                Dim extract = Marshal.GetDelegateForFunctionPointer(Of ExtractPaths)(NativeLibrary.GetExport(library, "wimlib_extract_paths"))
+                Dim nativePath = Marshal.StringToHGlobalUni(imagePath)
+                Try
+                    Dim pathArray = Marshal.AllocHGlobal(IntPtr.Size)
+                    Try
+                        Marshal.WriteIntPtr(pathArray, nativePath)
+                        ' TO_STDOUT only. No globs, no filesystem extraction.
+                        ' The API still requires a nonempty target argument.
+                        Dim rc = extract(handle, index, ".", pathArray, New UIntPtr(1UI), &H400)
+                        If rc <> 0 Then Throw NativeFailure("stream extraction", rc, errorText)
+                        Return 0
+                    Finally
+                        Marshal.FreeHGlobal(pathArray)
+                    End Try
+                Finally
+                    Marshal.FreeHGlobal(nativePath)
+                End Try
+            End Function)
+        End Sub
 
         Private Shared Function WithImage(Of T)(image As String, operation As Func(Of IntPtr, IntPtr, GetErrorString, Integer, T)) As T
             SyncLock NativeGate

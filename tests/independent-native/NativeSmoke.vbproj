@@ -12,5 +12,6 @@
     <Compile Include="../../independent/WimDirectoryModel.vb" Link="WimDirectoryModel.vb" />
     <Compile Include="../../independent/WimTreeComparison.vb" Link="WimTreeComparison.vb" />
     <Compile Include="../../independent/WimFileHash.vb" Link="WimFileHash.vb" />
+    <Compile Include="../../independent/WimNativeStreamWorker.vb" Link="WimNativeStreamWorker.vb" />
   </ItemGroup>
 </Project>

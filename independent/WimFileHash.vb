@@ -22,8 +22,10 @@ Namespace IndependentDismGui
                 Throw New InvalidDataException("Invalid absolute WIM path.")
             End If
             Dim absoluteImage = Path.GetFullPath(image)
-            Dim executable = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "wimlib-imagex.exe")
-            If Not File.Exists(executable) Then Throw New FileNotFoundException("Install the trusted architecture-matched wimlib-imagex.exe beside the wimlib DLL.", executable)
+            Dim executable = Environment.ProcessPath
+            If String.IsNullOrEmpty(executable) OrElse Not File.Exists(executable) OrElse String.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase) Then
+                Throw New InvalidOperationException("Run the published application executable to use native streaming.")
+            End If
             Using guard As New FileStream(absoluteImage, FileMode.Open, FileAccess.Read, FileShare.Read)
                 Dim count = WimLibBridge.ReadImageCount(guard)
                 If index < 1 OrElse index > count Then Throw New ArgumentOutOfRangeException(NameOf(index))
@@ -35,15 +37,14 @@ Namespace IndependentDismGui
                     .RedirectStandardOutput = True,
                     .RedirectStandardError = True
                 }
-                start.Environment("WIMLIB_IMAGEX_IGNORE_CASE") = "0"
-                For Each arg In New String() {"extract", absoluteImage, index.ToString(CultureInfo.InvariantCulture), entry.FullPath, "--to-stdout", "--no-globs"}
+                For Each arg In New String() {WimNativeStreamWorker.WorkerArgument, absoluteImage, index.ToString(CultureInfo.InvariantCulture), entry.FullPath}
                     start.ArgumentList.Add(arg)
                 Next
                 Using proc As New Process() With {.StartInfo = start}
                     If Not proc.Start() Then Throw New IOException("Could not start the native file reader.")
                     Dim errors = proc.StandardError.ReadToEndAsync()
                     Try
-                        Using sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256), sha1 = IncrementalHash.CreateHash(HashAlgorithmName.SHA1)
+                        Using sha256 = IncrementalHash.CreateHash(HashAlgorithmName.SHA256), sha1Digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA1)
                             Dim buffer(262143) As Byte
                             Dim total As Long = 0
                             Do
@@ -51,15 +52,15 @@ Namespace IndependentDismGui
                                 If bytesRead = 0 Then Exit Do
                                 If bytesRead > entry.DefaultSize.Value - total Then Throw New InvalidDataException("Read exceeded the recorded file length.")
                                 sha256.AppendData(buffer, 0, bytesRead)
-                                sha1.AppendData(buffer, 0, bytesRead)
+                                sha1Digest.AppendData(buffer, 0, bytesRead)
                                 total += bytesRead
                             Loop
                             Await proc.WaitForExitAsync(cancellation).ConfigureAwait(False)
                             Dim detail = Await errors.ConfigureAwait(False)
                             cancellation.ThrowIfCancellationRequested()
-                            If proc.ExitCode <> 0 Then Throw New IOException("wimlib extraction failed (" & proc.ExitCode & "): " & detail)
+                            If proc.ExitCode <> 0 Then Throw New IOException("Native DLL streaming failed (" & proc.ExitCode & "): " & detail)
                             If total <> entry.DefaultSize.Value Then Throw New InvalidDataException("Read length differs from the recorded file length.")
-                            Dim observedSha1 = Convert.ToHexString(sha1.GetHashAndReset())
+                            Dim observedSha1 = Convert.ToHexString(sha1Digest.GetHashAndReset())
                             Dim expectedSha1 = If(entry.StoredSha1 = "EMPTY" AndAlso total = 0, Convert.ToHexString(SHA1.HashData(Array.Empty(Of Byte)())), entry.StoredSha1)
                             If Not String.Equals(observedSha1, expectedSha1, StringComparison.OrdinalIgnoreCase) Then
                                 Throw New InvalidDataException("Read SHA-1 differs from the stored resource hash; refresh metadata or verify the archive.")
