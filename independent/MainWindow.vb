@@ -12,6 +12,7 @@ Namespace IndependentDismGui
         Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM, ESD or VHD image"}
         Private ReadOnly output As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False}
         Private ReadOnly inspectButton As New Button() With {.Text = "Inspect image", .AutoSize = True}
+        Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Fill}
         Private ReadOnly mountsButton As New Button() With {.Text = "Mounted images", .AutoSize = True}
         Private ReadOnly browseButton As New Button() With {.Text = "Browse...", .AutoSize = True}
         Private ReadOnly status As New Label() With {.Text = "Ready. Read-only image inspection.", .Dock = DockStyle.Fill, .AutoEllipsis = True}
@@ -27,15 +28,19 @@ Namespace IndependentDismGui
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            Dim controls As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 4, .AutoSize = True}
+            Dim controls As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 5, .AutoSize = True}
             controls.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
             controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            controls.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 110))
+            engine.Items.AddRange(New Object() {"Auto", "DISM", "wimlib (preview)"})
+            engine.SelectedIndex = 0
             controls.Controls.Add(imagePath, 0, 0)
             controls.Controls.Add(browseButton, 1, 0)
             controls.Controls.Add(inspectButton, 2, 0)
             controls.Controls.Add(mountsButton, 3, 0)
+            controls.Controls.Add(engine, 4, 0)
             root.Controls.Add(controls, 0, 0)
             root.Controls.Add(output, 0, 1)
             root.Controls.Add(status, 0, 2)
@@ -57,10 +62,13 @@ Namespace IndependentDismGui
                 MessageBox.Show(Me, "Select an existing image file.", "Image not found", MessageBoxButtons.OK, MessageBoxIcon.Warning)
                 Return
             End If
+            Dim mode = CStr(engine.SelectedItem)
             inspectButton.Enabled = False
+            mountsButton.Enabled = False
+            engine.Enabled = False
             status.Text = "Inspecting image..."
             Try
-                Dim result = Await Task.Run(Function() RunDism("/Get-WimInfo", "/WimFile:" & selected))
+                Dim result = Await Task.Run(Function() InspectWithEngine(selected, mode))
                 output.Text = result
                 status.Text = "Inspection finished."
             Catch ex As Exception
@@ -68,11 +76,14 @@ Namespace IndependentDismGui
                 status.Text = "Inspection failed."
             Finally
                 inspectButton.Enabled = True
+                mountsButton.Enabled = True
+                engine.Enabled = True
             End Try
         End Sub
 
         Private Async Sub InspectMounts(sender As Object, e As EventArgs)
             mountsButton.Enabled = False
+            inspectButton.Enabled = False
             status.Text = "Inspecting mounted images..."
             Try
                 output.Text = Await Task.Run(Function() RunDism("/Get-MountedWimInfo"))
@@ -82,8 +93,18 @@ Namespace IndependentDismGui
                 status.Text = "Mounted-image inventory failed."
             Finally
                 mountsButton.Enabled = True
+                inspectButton.Enabled = True
             End Try
         End Sub
+
+        Private Shared Function InspectWithEngine(image As String, mode As String) As String
+            ' Native preview currently returns only the first index name.
+            ' Auto preserves complete DISM inventory until native parity is verified.
+            If mode = "wimlib (preview)" Then
+                Return "Engine: wimlib (partial metadata preview)" & Environment.NewLine & WimLibBridge.ReadMetadata(image)
+            End If
+            Return "Engine: DISM" & Environment.NewLine & RunDism("/Get-WimInfo", "/WimFile:" & image)
+        End Function
 
         Private Shared Function RunDism(ParamArray arguments As String()) As String
             Dim start As New ProcessStartInfo() With {
