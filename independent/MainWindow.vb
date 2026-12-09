@@ -15,6 +15,7 @@ Namespace IndependentDismGui
         Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Fill}
         Private ReadOnly mountsButton As New Button() With {.Text = "Mounted images", .AutoSize = True}
         Private ReadOnly browseButton As New Button() With {.Text = "Browse...", .AutoSize = True}
+        Private ReadOnly wim360Button As New Button() With {.Text = "WIM 360", .AutoSize = True}
         Private ReadOnly copyButton As New Button() With {.Text = "Copy output", .AutoSize = True}
         Private ReadOnly status As New Label() With {.Text = "Ready. Read-only image inspection.", .Dock = DockStyle.Fill, .AutoEllipsis = True}
 
@@ -44,11 +45,13 @@ Namespace IndependentDismGui
             controls.Controls.Add(engine, 4, 0)
             root.Controls.Add(controls, 0, 0)
             root.Controls.Add(output, 0, 1)
-            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}
+            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3}
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
             footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             footer.Controls.Add(status, 0, 0)
-            footer.Controls.Add(copyButton, 1, 0)
+            footer.Controls.Add(wim360Button, 1, 0)
+            footer.Controls.Add(copyButton, 2, 0)
             root.Controls.Add(footer, 0, 2)
             AddHandler copyButton.Click, Sub(sender, e)
                                              If output.TextLength > 0 Then
@@ -63,6 +66,7 @@ Namespace IndependentDismGui
             AddHandler browseButton.Click, AddressOf BrowseImage
             AddHandler inspectButton.Click, AddressOf InspectImage
             AddHandler mountsButton.Click, AddressOf InspectMounts
+            AddHandler wim360Button.Click, AddressOf OpenWim360
         End Sub
 
         Private Sub BrowseImage(sender As Object, e As EventArgs)
@@ -84,6 +88,7 @@ Namespace IndependentDismGui
             Dim mode = CStr(engine.SelectedItem)
             inspectButton.Enabled = False
             mountsButton.Enabled = False
+            wim360Button.Enabled = False
             engine.Enabled = False
             browseButton.Enabled = False
             imagePath.ReadOnly = True
@@ -98,6 +103,7 @@ Namespace IndependentDismGui
             Finally
                 inspectButton.Enabled = True
                 mountsButton.Enabled = True
+                wim360Button.Enabled = True
                 engine.Enabled = True
                 browseButton.Enabled = True
                 imagePath.ReadOnly = False
@@ -106,6 +112,7 @@ Namespace IndependentDismGui
 
         Private Async Sub InspectMounts(sender As Object, e As EventArgs)
             mountsButton.Enabled = False
+            wim360Button.Enabled = False
             inspectButton.Enabled = False
             status.Text = "Inspecting mounted images..."
             Try
@@ -116,7 +123,45 @@ Namespace IndependentDismGui
                 status.Text = "Mounted-image inventory failed."
             Finally
                 mountsButton.Enabled = True
+                wim360Button.Enabled = True
                 inspectButton.Enabled = True
+            End Try
+        End Sub
+
+        Private Async Sub OpenWim360(sender As Object, e As EventArgs)
+            Dim selected = imagePath.Text.Trim()
+            If Not File.Exists(selected) OrElse (Not String.Equals(Path.GetExtension(selected), ".wim", StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(Path.GetExtension(selected), ".esd", StringComparison.OrdinalIgnoreCase)) Then
+                MessageBox.Show(Me, "Select an existing WIM or ESD image.", "WIM 360", MessageBoxButtons.OK, MessageBoxIcon.Information)
+                Return
+            End If
+            inspectButton.Enabled = False
+            mountsButton.Enabled = False
+            wim360Button.Enabled = False
+            browseButton.Enabled = False
+            engine.Enabled = False
+            imagePath.ReadOnly = True
+            status.Text = "Reading WIM 360 metadata with wimlib..."
+            Try
+                Dim inventory = Await Task.Run(Function() WimLibBridge.ReadInventory(selected))
+                If IsDisposed OrElse Disposing Then Return
+                Using dialog As New Wim360Window(selected, inventory)
+                    dialog.ShowDialog(Me)
+                End Using
+                status.Text = "WIM 360 inspection finished."
+            Catch ex As Exception
+                If Not IsDisposed AndAlso Not Disposing Then
+                    MessageBox.Show(Me, ex.Message, "WIM 360 metadata unavailable", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                    status.Text = "WIM 360 requires the matching wimlib DLL."
+                End If
+            Finally
+                If Not IsDisposed AndAlso Not Disposing Then
+                    inspectButton.Enabled = True
+                    mountsButton.Enabled = True
+                    wim360Button.Enabled = True
+                    browseButton.Enabled = True
+                    engine.Enabled = True
+                    imagePath.ReadOnly = False
+                End If
             End Try
         End Sub
 

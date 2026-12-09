@@ -1,0 +1,129 @@
+Option Strict On
+Imports System
+Imports System.Collections.Generic
+Imports System.Drawing
+Imports System.Windows.Forms
+
+Namespace IndependentDismGui
+    Friend NotInheritable Class Wim360Window
+        Inherits Form
+
+        Private ReadOnly leftIndex As New ComboBox() With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
+        Private ReadOnly rightIndex As New ComboBox() With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
+        Private ReadOnly filter As New ComboBox() With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
+        Private ReadOnly searchBox As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Search metadata"}
+        Private ReadOnly summary As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True}
+        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText}
+        Private ReadOnly swapButton As New Button() With {.Text = "Swap", .AutoSize = True}
+        Private updating As Boolean
+
+        Public Sub New(source As String, inventory As IReadOnlyList(Of Wim360Index))
+            Text = "WIM 360 - Metadata comparison"
+            StartPosition = FormStartPosition.CenterParent
+            AutoScaleMode = AutoScaleMode.Dpi
+            MinimumSize = New Size(780, 480)
+            Size = New Size(1100, 680)
+
+            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(12)}
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            Dim sourceLabel As New Label() With {.Text = source, .Dock = DockStyle.Fill, .AutoSize = False, .AutoEllipsis = True, .Height = 24}
+            layout.Controls.Add(sourceLabel, 0, 0)
+            Dim pick As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 5}
+            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            pick.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
+            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            pick.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
+            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            pick.Controls.Add(New Label() With {.Text = "Left index", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
+            pick.Controls.Add(leftIndex, 1, 0)
+            pick.Controls.Add(New Label() With {.Text = "Right index", .AutoSize = True, .Anchor = AnchorStyles.Left}, 2, 0)
+            pick.Controls.Add(rightIndex, 3, 0)
+            pick.Controls.Add(swapButton, 4, 0)
+            layout.Controls.Add(pick, 0, 1)
+            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3}
+            filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
+            filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 30))
+            filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 70))
+            filters.Controls.Add(New Label() With {.Text = "Show", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
+            filters.Controls.Add(filter, 1, 0)
+            filters.Controls.Add(searchBox, 2, 0)
+            layout.Controls.Add(filters, 0, 2)
+            grid.Columns.Add("Field", "Property")
+            grid.Columns.Add("LeftValue", "Left index")
+            grid.Columns.Add("RightValue", "Right index")
+            grid.Columns.Add("Status", "Result")
+            grid.Columns(3).FillWeight = 65
+            For Each column As DataGridViewColumn In grid.Columns
+                column.SortMode = DataGridViewColumnSortMode.Automatic
+            Next
+            layout.Controls.Add(grid, 0, 3)
+            layout.Controls.Add(summary, 0, 4)
+            Me.Controls.Add(layout)
+
+            For Each item In inventory
+                leftIndex.Items.Add(item)
+                rightIndex.Items.Add(item)
+            Next
+            filter.Items.AddRange(New Object() {"All", "Differences", "Different", "Same", "Left only", "Right only", "Not recorded"})
+            filter.SelectedIndex = 0
+            If inventory.Count > 0 Then
+                leftIndex.SelectedIndex = 0
+                rightIndex.SelectedIndex = If(inventory.Count > 1, 1, 0)
+            End If
+            swapButton.Enabled = inventory.Count > 1
+            AddHandler leftIndex.SelectedIndexChanged, AddressOf RefreshComparison
+            AddHandler rightIndex.SelectedIndexChanged, AddressOf RefreshComparison
+            AddHandler filter.SelectedIndexChanged, AddressOf RefreshComparison
+            AddHandler searchBox.TextChanged, AddressOf RefreshComparison
+            AddHandler swapButton.Click, AddressOf SwapIndexes
+            RefreshComparison(Me, EventArgs.Empty)
+        End Sub
+
+        Private Sub SwapIndexes(sender As Object, e As EventArgs)
+            updating = True
+            Try
+                Dim previous = leftIndex.SelectedIndex
+                leftIndex.SelectedIndex = rightIndex.SelectedIndex
+                rightIndex.SelectedIndex = previous
+            Finally
+                updating = False
+            End Try
+            RefreshComparison(Me, EventArgs.Empty)
+        End Sub
+
+        Private Sub RefreshComparison(sender As Object, e As EventArgs)
+            If updating Then Return
+            grid.Rows.Clear()
+            Dim left = TryCast(leftIndex.SelectedItem, Wim360Index)
+            Dim right = TryCast(rightIndex.SelectedItem, Wim360Index)
+            If left Is Nothing OrElse right Is Nothing Then
+                summary.Text = "No image indexes available."
+                Return
+            End If
+            grid.Columns(1).HeaderText = "Index " & left.Index
+            grid.Columns(2).HeaderText = "Index " & right.Index
+            Dim rows = Wim360Comparison.Compare(left, right)
+            Dim different As Integer = 0
+            Dim unknown As Integer = 0
+            For Each entry In rows
+                If entry.Status = "Not recorded" Then
+                    unknown += 1
+                ElseIf entry.Status <> "Same" Then
+                    different += 1
+                End If
+                If Not Wim360Comparison.Matches(entry, CStr(filter.SelectedItem), searchBox.Text) Then Continue For
+                Dim rowNumber = grid.Rows.Add(entry.Field, If(String.IsNullOrEmpty(entry.LeftValue), "(not recorded)", entry.LeftValue), If(String.IsNullOrEmpty(entry.RightValue), "(not recorded)", entry.RightValue), entry.Status)
+                Dim cell = grid.Rows(rowNumber).Cells(3)
+                If entry.Status = "Different" OrElse entry.Status = "Left only" OrElse entry.Status = "Right only" Then
+                    cell.Style.ForeColor = Color.DarkRed
+                    cell.Style.SelectionForeColor = SystemColors.HighlightText
+                End If
+            Next
+            summary.Text = If(left.Index = right.Index, "Same index selected. ", "") & grid.Rows.Count & "/" & rows.Count & " shown; " & different & " differences; " & unknown & " not recorded. XML metadata only; file contents not compared."
+        End Sub
+    End Class
+End Namespace
