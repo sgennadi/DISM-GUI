@@ -25,6 +25,7 @@ Namespace IndependentDismGui
         Private ReadOnly unmountButton As New Button() With {.Text = "Commit & unmount", .AutoSize = True}
         Private ReadOnly discardButton As New Button() With {.Text = "Unmount", .AutoSize = True}
         Private ReadOnly remountButton As New Button() With {.Text = "Remount", .AutoSize = True}
+        Private ReadOnly driversButton As New Button() With {.Text = "Drivers", .AutoSize = True}
         Private ReadOnly cleanupButton As New Button() With {.Text = "Cleanup invalid mounts", .AutoSize = True}
         Private ReadOnly progressBar As New ProgressBar() With {.Dock = DockStyle.Fill, .Visible = False}
         Private ReadOnly status As New Label() With {.AutoSize = True, .Dock = DockStyle.Fill}
@@ -71,7 +72,7 @@ Namespace IndependentDismGui
             grid.Columns(2).FillWeight = 35
             layout.Controls.Add(grid, 0, 3)
             Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
-            For Each button In New Button() {refreshButton, saveButton, unmountButton, discardButton, remountButton, cleanupButton}
+            For Each button In New Button() {refreshButton, driversButton, saveButton, unmountButton, discardButton, remountButton, cleanupButton}
                 actions.Controls.Add(button)
             Next
             layout.Controls.Add(actions, 0, 4)
@@ -98,6 +99,7 @@ Namespace IndependentDismGui
                                                 Await ChangeAsync(DismMountAction.Remount)
                                             End Sub
             AddHandler cleanupButton.Click, AddressOf CleanupAsync
+            AddHandler driversButton.Click, AddressOf OpenDriverInventory
             AddHandler Shown, Async Sub(sender, e)
                                   Await RefreshAsync()
                               End Sub
@@ -159,6 +161,7 @@ Namespace IndependentDismGui
             discardButton.Enabled = healthy AndAlso (selected.Mode = 0 OrElse selected.Mode = 1)
             discardButton.Text = If(selected IsNot Nothing AndAlso selected.Mode = 0, "Discard & unmount", "Unmount")
             remountButton.Enabled = supported AndAlso selected.Status = 1
+            driversButton.Enabled = healthy AndAlso (selected.Mode = 0 OrElse selected.Mode = 1)
             cleanupButton.Enabled = canManage AndAlso DismRecoveryPolicy.CanCleanup(currentRecords)
         End Sub
 
@@ -227,6 +230,14 @@ Namespace IndependentDismGui
                 UpdateActions()
             End Try
         End Function
+
+        Private Sub OpenDriverInventory(sender As Object, e As EventArgs)
+            Dim selected = SelectedMount()
+            If busy OrElse Not administrator OrElse selected Is Nothing OrElse selected.Status <> 0 Then Return
+            Using dialog As New DismDriverInventoryWindow(selected)
+                dialog.ShowDialog(Me)
+            End Using
+        End Sub
 
         Private Async Sub CleanupAsync(sender As Object, e As EventArgs)
             If busy OrElse Not administrator OrElse Not DismRecoveryPolicy.CanCleanup(currentRecords) Then Return
