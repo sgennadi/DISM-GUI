@@ -173,6 +173,7 @@ Namespace NativeSmoke
             Require(WimLibBridge.VerifyIntegrity(image, CancellationToken.None) = 2, "native full verification")
             Require(before = Digest(image), "source remains unchanged")
             TestSplit(image, args(2))
+            DismMountSmoke.TestRecoveryPolicy()
             If String.Equals(Environment.GetEnvironmentVariable("TARGET_ARCH"), "x64", StringComparison.OrdinalIgnoreCase) Then
                 DismMountSmoke.Run(image)
             Else
