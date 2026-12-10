@@ -31,6 +31,38 @@ Namespace NativeSmoke
             Return WimFileHash.ComputeAsync(image, 1, entry, CancellationToken.None).GetAwaiter().GetResult()
         End Function
 
+        Public Sub TestRecoveryPolicy()
+            Dim image = Path.Combine(Path.GetTempPath(), "cleanup-policy.wim")
+            Dim first As New DismMountRecord(Path.Combine(Path.GetTempPath(), "cleanup-a"), image, 1UI, 0, 2)
+            Dim second As New DismMountRecord(Path.Combine(Path.GetTempPath(), "cleanup-b"), image, 2UI, 1, 2)
+            Dim healthy As New DismMountRecord(first.MountPath, image, 1UI, 0, 0)
+            Dim remountable As New DismMountRecord(first.MountPath, image, 1UI, 0, 1)
+            Dim unknown As New DismMountRecord(first.MountPath, image, 1UI, 0, 99)
+            Dim changed As New DismMountRecord(first.MountPath, image, 2UI, 0, 2)
+            Dim candidates = New DismMountRecord() {first, second}
+            Require(DismRecoveryPolicy.CanCleanup(candidates), "cleanup policy accepts only invalid mounts")
+            Require(Not DismRecoveryPolicy.CanCleanup(Array.Empty(Of DismMountRecord)()), "cleanup policy rejects empty inventory")
+            Require(Not DismRecoveryPolicy.CanCleanup(New DismMountRecord() {healthy, second}), "cleanup policy protects healthy mounts")
+            Require(Not DismRecoveryPolicy.CanCleanup(New DismMountRecord() {remountable, second}), "cleanup policy protects recoverable mounts")
+            Require(Not DismRecoveryPolicy.CanCleanup(New DismMountRecord() {unknown, second}), "cleanup policy rejects unknown mount state")
+            DismNativeInventory.ValidateCleanupSnapshot(candidates, New DismMountRecord() {second, first})
+            Require(True, "cleanup snapshot accepts unchanged inventory in a different order")
+            RequireSnapshotRejected(candidates, New DismMountRecord() {first}, "cleanup rejects changed mount count")
+            RequireSnapshotRejected(candidates, New DismMountRecord() {changed, second}, "cleanup rejects replaced index")
+            RequireSnapshotRejected(candidates, New DismMountRecord() {first, first}, "cleanup rejects ambiguous registrations")
+            RequireSnapshotRejected(candidates, New DismMountRecord() {healthy, second}, "cleanup rejects newly healthy mount")
+        End Sub
+
+        Private Sub RequireSnapshotRejected(expected As DismMountRecord(), current As DismMountRecord(), caption As String)
+            Dim rejected As Boolean = False
+            Try
+                DismNativeInventory.ValidateCleanupSnapshot(expected, current)
+            Catch ex As IOException
+                rejected = True
+            End Try
+            Require(rejected, caption)
+        End Sub
+
         Public Sub Run(fixture As String)
             Require(DismNativeInventory.IsAdministrator(), "mount test runner has administrator privileges")
             Dim originalHash = Digest(fixture)
