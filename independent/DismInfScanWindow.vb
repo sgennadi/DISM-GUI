@@ -1,6 +1,7 @@
 Option Strict On
 Imports System
 Imports System.Drawing
+Imports System.Collections.Generic
 Imports System.IO
 Imports System.Linq
 Imports System.Threading
@@ -18,8 +19,11 @@ Namespace IndependentDismGui
         Private ReadOnly cancelButton As New Button() With {.Text = "Cancel scan", .AutoSize = True, .Enabled = False}
         Private ReadOnly searchBox As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Search INF, provider, version or result"}
         Private ReadOnly filterBox As New ComboBox() With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
+        Private ReadOnly addButton As New Button() With {.Text = "Add selected to WIM", .AutoSize = True, .Enabled = False}
+        Private ReadOnly chosen As New HashSet(Of DismInfCandidate)()
+        Private stageActive As Boolean
         Private ReadOnly status As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True}
-        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .VirtualMode = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
+        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = False, .VirtualMode = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
         Private result As DismInfScanResult
         Private rows As DismInfCandidate() = Array.Empty(Of DismInfCandidate)()
         Private cancellation As CancellationTokenSource
@@ -34,13 +38,14 @@ Namespace IndependentDismGui
             AutoScaleMode = AutoScaleMode.Dpi
             Size = New Size(1240, 730)
             MinimumSize = New Size(760, 470)
-            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(12)}
+            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 6, .Padding = New Padding(12)}
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            layout.Controls.Add(New Label() With {.Text = mount.ImagePath & " | Index " & mount.ImageIndex & " | Read-only comparison", .Dock = DockStyle.Fill, .AutoEllipsis = True, .Height = 24}, 0, 0)
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            layout.Controls.Add(New Label() With {.Text = mount.ImagePath & " | Index " & mount.ImageIndex & If(mount.Mode = 0, " | Read/write mount", " | Read-only comparison"), .Dock = DockStyle.Fill, .AutoEllipsis = True, .Height = 24}, 0, 0)
 
             Dim sourceRow As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
             sourceRow.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
@@ -61,16 +66,28 @@ Namespace IndependentDismGui
             filters.Controls.Add(filterBox, 1, 0)
             layout.Controls.Add(filters, 0, 2)
             For Each header In New String() {"INF path", "Provider", "Class", "Version", "Date", "Result", "Reason"}
-                grid.Columns.Add(New DataGridViewTextBoxColumn() With {.HeaderText = header, .Name = header, .SortMode = DataGridViewColumnSortMode.NotSortable})
+                grid.Columns.Add(New DataGridViewTextBoxColumn() With {.HeaderText = header, .Name = header, .ReadOnly = True, .SortMode = DataGridViewColumnSortMode.NotSortable})
             Next
+            grid.Columns.Add(New DataGridViewCheckBoxColumn() With {.Name = "Include", .HeaderText = "Add", .FillWeight = 45, .SortMode = DataGridViewColumnSortMode.NotSortable})
             grid.Columns(0).FillWeight = 200
             grid.Columns(6).FillWeight = 220
             grid.ShowCellToolTips = True
             layout.Controls.Add(grid, 0, 3)
-            layout.Controls.Add(status, 0, 4)
+            Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .FlowDirection = FlowDirection.RightToLeft}
+            actions.Controls.Add(addButton)
+            layout.Controls.Add(actions, 0, 4)
+            layout.Controls.Add(status, 0, 5)
             Me.Controls.Add(layout)
 
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
+            AddHandler grid.CellValuePushed, AddressOf WriteCell
+            AddHandler grid.CellBeginEdit, Sub(sender, e)
+                                               If e.ColumnIndex <> 7 OrElse e.RowIndex < 0 OrElse e.RowIndex >= rows.Length OrElse cancellation IsNot Nothing OrElse target.Mode <> 0 OrElse Not rows(e.RowIndex).Decision.Eligible OrElse result Is Nothing OrElse (result.Architecture <> 9UI AndAlso result.Architecture <> 12UI) Then e.Cancel = True
+                                           End Sub
+            AddHandler grid.CurrentCellDirtyStateChanged, Sub(sender, e)
+                                                              If grid.IsCurrentCellDirty Then grid.CommitEdit(DataGridViewDataErrorContexts.Commit)
+                                                          End Sub
+            AddHandler addButton.Click, AddressOf AddSelected
             AddHandler grid.CellToolTipTextNeeded, AddressOf ReadTooltip
             AddHandler searchBox.TextChanged, Sub(sender, e) ApplyFilter()
             AddHandler filterBox.SelectedIndexChanged, Sub(sender, e) ApplyFilter()
@@ -84,7 +101,7 @@ Namespace IndependentDismGui
                                   If Directory.Exists(folderBox.Text) Then Await ScanAsync()
                               End Sub
             refreshButton.Enabled = Directory.Exists(folderBox.Text)
-            status.Text = "Choose a source folder to compare. No drivers are installed by this window."
+            status.Text = "Choose a trusted driver folder to compare."
         End Sub
 
         Public ReadOnly Property SourceFolder As String
@@ -107,7 +124,7 @@ Namespace IndependentDismGui
             If cancellation Is Nothing Then Return
             cancellation.Cancel()
             cancelButton.Enabled = False
-            status.Text = "Cancelling after the current native query..."
+            status.Text = If(stageActive, "Stopping after the current package is verified...", "Cancelling after the current native query...")
         End Sub
 
         Private Sub OnClosing(sender As Object, e As FormClosingEventArgs)
@@ -123,6 +140,8 @@ Namespace IndependentDismGui
             Dim tokenSource As New CancellationTokenSource()
             cancellation = tokenSource
             result = Nothing
+            chosen.Clear()
+            addButton.Enabled = False
             grid.RowCount = 0
             rows = Array.Empty(Of DismInfCandidate)()
             chooseButton.Enabled = False
@@ -138,6 +157,11 @@ Namespace IndependentDismGui
                 Dim scan = Await Task.Run(Function() DismNativeInventory.ScanDriverFolder(target, source, tokenSource.Token, progress))
                 tokenSource.Token.ThrowIfCancellationRequested()
                 result = scan
+                If target.Mode = 0 Then
+                    For Each item In DismDriverStagePolicy.DefaultSelection(scan)
+                        chosen.Add(item)
+                    Next
+                End If
                 ApplyFilter()
             Catch ex As OperationCanceledException
                 status.Text = "Scan cancelled. Partial results discarded."
@@ -151,6 +175,7 @@ Namespace IndependentDismGui
                 cancelButton.Enabled = False
                 searchBox.Enabled = True
                 filterBox.Enabled = True
+                UpdateAddButton()
                 If closePending Then Close()
             End Try
         End Function
@@ -185,7 +210,7 @@ Namespace IndependentDismGui
             rows = result.Candidates.Where(Function(item) Matches(item)).ToArray()
             grid.RowCount = rows.Length
             grid.Invalidate()
-            status.Text = ArchitectureText(result.Architecture) & " | " & rows.Length & "/" & result.Candidates.Count & " INF shown | " & result.Candidates.Where(Function(item) item.Decision.Eligible).Count() & " candidates | " & result.SkippedLinks & " links skipped. Candidates need review; no driver changes performed."
+            UpdateSelectionStatus()
         End Sub
 
         Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
@@ -200,7 +225,151 @@ Namespace IndependentDismGui
                 Case 4 : e.Value = If(package Is Nothing, "", package.DriverDate)
                 Case 5 : e.Value = item.Decision.Status
                 Case 6 : e.Value = item.Decision.Reason
+                Case 7 : e.Value = chosen.Contains(item)
             End Select
+        End Sub
+
+        Private Sub UpdateAddButton()
+            addButton.Enabled = False
+            If result Is Nothing OrElse target.Mode <> 0 OrElse cancellation IsNot Nothing OrElse chosen.Count = 0 Then Return
+            Try
+                DismDriverStagePolicy.ValidateSelection(result, result.Candidates.Where(Function(item) chosen.Contains(item)).ToArray())
+                addButton.Enabled = True
+            Catch ex As Exception
+                ' Invalid selections remain visible for correction.
+            End Try
+        End Sub
+
+        Private Sub UpdateSelectionStatus()
+            If result Is Nothing Then Return
+            UpdateAddButton()
+            Dim hidden = chosen.Count - rows.Where(Function(item) chosen.Contains(item)).Count()
+            status.Text = ArchitectureText(result.Architecture) & " | " & rows.Length & "/" & result.Candidates.Count & " INF shown | " & chosen.Count & " selected (" & hidden & " hidden by filters) | " & result.SkippedLinks & " links skipped."
+            If target.Mode <> 0 Then
+                status.Text &= " Read-only mount."
+            ElseIf result.Architecture <> 9UI AndAlso result.Architecture <> 12UI Then
+                status.Text &= " Staging unavailable on this architecture."
+            ElseIf chosen.Count > 0 AndAlso Not addButton.Enabled AndAlso cancellation Is Nothing Then
+                status.Text &= " Review duplicates or selection limit."
+            End If
+        End Sub
+
+        Private Sub WriteCell(sender As Object, e As DataGridViewCellValueEventArgs)
+            If e.ColumnIndex <> 7 OrElse e.RowIndex < 0 OrElse e.RowIndex >= rows.Length OrElse result Is Nothing OrElse cancellation IsNot Nothing OrElse target.Mode <> 0 Then Return
+            Dim item = rows(e.RowIndex)
+            If Not item.Decision.Eligible Then Return
+            If TypeOf e.Value Is Boolean AndAlso CBool(e.Value) Then
+                chosen.Add(item)
+            Else
+                chosen.Remove(item)
+            End If
+            UpdateSelectionStatus()
+        End Sub
+
+        Private Async Sub AddSelected(sender As Object, e As EventArgs)
+            If cancellation IsNot Nothing OrElse result Is Nothing OrElse target.Mode <> 0 Then Return
+            grid.EndEdit()
+            Dim scan = result
+            Dim selected = scan.Candidates.Where(Function(item) chosen.Contains(item)).ToArray()
+            Try
+                DismDriverStagePolicy.ValidateSelection(scan, selected)
+            Catch ex As Exception
+                MessageBox.Show(Me, ex.Message, "Driver selection", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+                Return
+            End Try
+            Dim names = selected.Select(Function(item) Path.GetRelativePath(scan.Folder, item.InfPath) & " | " & item.Decision.Status & If(item.Details.Package.BootCritical, " | BOOT CRITICAL", ""))
+            Dim warning = "Stage " & selected.Length & " selected packages into this mounted image?" & Environment.NewLine & target.ImagePath & Environment.NewLine & "Index " & target.ImageIndex & " | " & target.MountPath & Environment.NewLine & Environment.NewLine & "Use only a trusted driver repository. Driver metadata does not establish device or OS compatibility. Existing drivers will not be removed. Changes are NOT committed automatically. Stop takes effect between packages; earlier changes remain staged." & Environment.NewLine & Environment.NewLine & String.Join(Environment.NewLine, names)
+            Using review As New Form() With {.Text = "Review driver integration", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(800, 540), .MinimumSize = New Size(520, 340)}
+                Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 2, .Padding = New Padding(12)}
+                layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+                layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+                Dim details As New TextBox() With {.Dock = DockStyle.Fill, .ReadOnly = True, .Multiline = True, .ScrollBars = ScrollBars.Both, .Text = warning}
+                Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .FlowDirection = FlowDirection.RightToLeft}
+                Dim cancel As New Button() With {.Text = "Cancel", .AutoSize = True, .DialogResult = DialogResult.Cancel}
+                Dim confirm As New Button() With {.Text = "Add drivers", .AutoSize = True, .DialogResult = DialogResult.OK}
+                actions.Controls.Add(cancel)
+                actions.Controls.Add(confirm)
+                layout.Controls.Add(details, 0, 0)
+                layout.Controls.Add(actions, 0, 1)
+                review.Controls.Add(layout)
+                review.CancelButton = cancel
+                If review.ShowDialog(Me) <> DialogResult.OK Then Return
+            End Using
+            Dim tokenSource As New CancellationTokenSource()
+            cancellation = tokenSource
+            stageActive = True
+            addButton.Enabled = False
+            chooseButton.Enabled = False
+            refreshButton.Enabled = False
+            cancelButton.Enabled = True
+            cancelButton.Text = "Stop after package"
+            grid.Enabled = False
+            searchBox.Enabled = False
+            filterBox.Enabled = False
+            status.Text = "Revalidating selected drivers..."
+            Dim progress As New Progress(Of String)(Sub(message)
+                                                        If cancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then status.Text = "Staging " & message
+                                                    End Sub)
+            Dim report As DismDriverStageResult = Nothing
+            Dim failure As String = ""
+            Try
+                report = Await Task.Run(Function() DismNativeInventory.StageSelectedDrivers(target, scan, selected, tokenSource.Token, progress))
+            Catch ex As OperationCanceledException
+                failure = "Cancelled. Review mounted inventory before committing."
+            Catch ex As Exception
+                failure = ex.Message & Environment.NewLine & "Refresh mounted inventory before committing or retrying."
+            Finally
+                stageActive = False
+                cancellation = Nothing
+                tokenSource.Dispose()
+                chosen.Clear()
+                result = Nothing
+                grid.RowCount = 0
+                rows = Array.Empty(Of DismInfCandidate)()
+                chooseButton.Enabled = True
+                refreshButton.Enabled = Directory.Exists(folderBox.Text)
+                cancelButton.Enabled = False
+                cancelButton.Text = "Cancel scan"
+                grid.Enabled = True
+                searchBox.Enabled = True
+                filterBox.Enabled = True
+                status.Text = "Driver operation ended. Review report and refresh."
+            End Try
+            If report IsNot Nothing Then
+                ShowStageReport(report)
+            Else
+                MessageBox.Show(Me, failure, "Driver integration", MessageBoxButtons.OK, MessageBoxIcon.Warning)
+            End If
+            If closePending Then
+                Close()
+            Else
+                Await ScanAsync()
+            End If
+        End Sub
+
+        Private Sub ShowStageReport(report As DismDriverStageResult)
+            Using dialog As New Form() With {.Text = "Driver integration report", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(1000, 620), .MinimumSize = New Size(600, 400)}
+                Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(12)}
+                layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+                layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+                layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+                Dim verified = report.Rows.Where(Function(item) item.State = "Staged").Count()
+                Dim summary As New Label() With {.AutoSize = True, .Text = verified & "/" & report.Requested & " packages verified as staged. Changes are not committed. " & report.SessionWarning}
+                Dim table As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .RowHeadersVisible = False, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText}
+                For Each header In New String() {"INF path", "Published INF", "State", "Detail"}
+                    table.Columns.Add(header, header)
+                Next
+                For Each item In report.Rows
+                    table.Rows.Add(item.InfPath, item.PublishedName, item.State, item.Detail)
+                Next
+                Dim closeButton As New Button() With {.Text = "Close", .AutoSize = True, .Anchor = AnchorStyles.Right, .DialogResult = DialogResult.OK}
+                layout.Controls.Add(summary, 0, 0)
+                layout.Controls.Add(table, 0, 1)
+                layout.Controls.Add(closeButton, 0, 2)
+                dialog.Controls.Add(layout)
+                dialog.CancelButton = closeButton
+                dialog.ShowDialog(Me)
+            End Using
         End Sub
 
         Private Sub ReadTooltip(sender As Object, e As DataGridViewCellToolTipTextNeededEventArgs)
