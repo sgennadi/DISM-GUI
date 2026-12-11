@@ -19,5 +19,7 @@
     <Compile Include="../../independent/DismNativeInventory.vb" Link="DismNativeInventory.vb" />
     <Compile Include="../../independent/DismMountLifecycle.vb" Link="DismMountLifecycle.vb" />
     <Compile Include="../../independent/DismDriverInventory.vb" Link="DismDriverInventory.vb" />
+    <Compile Include="../../independent/DismDriverComparison.vb" Link="DismDriverComparison.vb" />
+    <Compile Include="../../independent/DismInfScan.vb" Link="DismInfScan.vb" />
   </ItemGroup>
 </Project>
