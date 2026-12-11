@@ -178,9 +178,11 @@ Namespace NativeSmoke
             DismDriverSmoke.TestComparison()
             DismDriverSmoke.TestStagePolicy()
             DismDriverSmoke.TestCatalogFailures()
+            DismCatalogSmoke.TestPackageFailures()
             If String.Equals(Environment.GetEnvironmentVariable("TARGET_ARCH"), "x64", StringComparison.OrdinalIgnoreCase) Then
                 DismMountSmoke.Run(image)
                 DismDriverSmoke.TestNativeOnline()
+                DismCatalogSmoke.TestRealCatalog()
             Else
                 Console.WriteLine("NOT RUN: privileged mount lifecycle test is restricted to the x64 Windows runner.")
             End If
