@@ -67,6 +67,16 @@ Namespace NativeSmoke
             Dim unsigned = Candidate(root, "c\vendor.inf", Inf("3.0.0.0", "2026-01-02", signature:=1), 9UI)
             Dim uniqueScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {good}, 0)
             Require(DismDriverStagePolicy.DefaultSelection(uniqueScan).SequenceEqual(New DismInfCandidate() {good}), "unique eligible driver selected automatically")
+            Dim noAudit As New DismInfCandidate(good.InfPath, good.Details, good.Fingerprint, good.Decision)
+            Dim noAuditScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {noAudit}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(noAuditScan).Count = 0, "missing independent catalog audit blocks auto-selection")
+            ExpectStageRejected(noAuditScan, New DismInfCandidate() {noAudit}, "missing catalog audit blocks staging")
+            Dim badAudit As New DismInfCandidate(good.InfPath, good.Details, good.Fingerprint, good.Decision, New DismCatalogResult("CAT unverified", "test", False))
+            Dim badAuditScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {badAudit}, 0)
+            ExpectStageRejected(badAuditScan, New DismInfCandidate() {badAudit}, "untrusted CAT blocks staging even when DISM reports signed")
+            Dim wrongHash As New DismInfCandidate(good.InfPath, good.Details, good.Fingerprint, good.Decision, New DismCatalogResult("Synthetic test trust", "test", True, New String("Z"c, 64)))
+            Dim wrongHashScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {wrongHash}, 0)
+            ExpectStageRejected(wrongHashScan, New DismInfCandidate() {wrongHash}, "invalid catalog fingerprint rejected")
             DismDriverStagePolicy.ValidateSelection(uniqueScan, New DismInfCandidate() {good})
             Require(True, "unique reviewed selection accepted")
             Dim ambiguous As New DismInfScanResult(9UI, root, New DismInfCandidate() {good, duplicate}, 0)
@@ -93,6 +103,26 @@ Namespace NativeSmoke
             Require(Not DismDriverStagePolicy.SameDetails(detail, Inf("2.1.0.0", "2026-01-01"), 9UI), "changed version rejected during revalidation")
             Require(Not DismDriverStagePolicy.SameDetails(detail, Inf("2.0.0.0", "2026-01-01", signature:=1), 9UI), "changed signature rejected during revalidation")
             Require(Not DismDriverStagePolicy.SameDetails(detail, detail, 12UI), "missing architecture hardware IDs rejected")
+        End Sub
+
+        Public Sub TestCatalogFailures()
+            Dim root = Path.Combine(Path.GetTempPath(), "catalog-audit-" & Guid.NewGuid().ToString("N"))
+            Directory.CreateDirectory(root)
+            Try
+                Dim infPath = Path.Combine(root, "fixture.inf")
+                Dim catPath = Path.Combine(root, "fixture.cat")
+                File.WriteAllText(infPath, "[Version]" & Environment.NewLine & "Signature=""$Windows NT$""")
+                Dim missing = DismCatalogTrust.AuditInf(infPath, "fixture.cat")
+                Require(Not missing.Trusted AndAlso missing.Status = "CAT missing", "missing catalog rejected")
+                File.WriteAllBytes(catPath, New Byte() {1, 2, 3, 4, 5})
+                Dim malformed = DismCatalogTrust.AuditInf(infPath, catPath)
+                Require(Not malformed.Trusted AndAlso malformed.Status = "CAT unverified", "malformed catalog rejected")
+                Require(Not DismCatalogTrust.AuditInf(infPath, "..\outside.cat").Trusted, "catalog outside source directory rejected")
+                Require(Not DismCatalogTrust.AuditInf(infPath, "").Trusted, "missing explicit catalog name rejected")
+                Require(Not DismCatalogTrust.AuditInf(catPath, catPath).Trusted, "non-INF member rejected")
+            Finally
+                Directory.Delete(root, True)
+            End Try
         End Sub
 
         Public Sub TestNativeOnline()
