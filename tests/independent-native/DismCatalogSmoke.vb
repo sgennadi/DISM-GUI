@@ -109,8 +109,8 @@ Namespace NativeSmoke
                 ' SHA-256 catalog or cached revocation information.
                 Throw New InvalidOperationException("Real catalog positive test could not establish trust after " & attempted & " pairs. " & String.Join(" | ", diagnostics))
             Finally
-                For Each file In Directory.EnumerateFiles(root)
-                    File.SetAttributes(file, FileAttributes.Normal)
+                For Each cleanupPath In Directory.EnumerateFiles(root)
+                    File.SetAttributes(cleanupPath, FileAttributes.Normal)
                 Next
                 Directory.Delete(root, True)
             End Try
