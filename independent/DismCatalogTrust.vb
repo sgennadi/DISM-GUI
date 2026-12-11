@@ -4,6 +4,7 @@ Imports System.ComponentModel
 Imports System.Globalization
 Imports System.IO
 Imports System.Runtime.InteropServices
+Imports System.Security.Cryptography
 Imports Microsoft.Win32.SafeHandles
 
 Namespace IndependentDismGui
@@ -11,11 +12,13 @@ Namespace IndependentDismGui
         Public ReadOnly Property Status As String
         Public ReadOnly Property Detail As String
         Public ReadOnly Property Trusted As Boolean
+        Public ReadOnly Property CatalogSha256 As String
 
-        Public Sub New(status As String, detail As String, trusted As Boolean)
+        Public Sub New(status As String, detail As String, trusted As Boolean, Optional catalogSha256 As String = "")
             Me.Status = status
             Me.Detail = detail
             Me.Trusted = trusted
+            Me.CatalogSha256 = catalogSha256
         End Sub
     End Class
 
@@ -85,7 +88,7 @@ Namespace IndependentDismGui
             Return sibling
         End Function
 
-        Private Shared Sub RejectLinks(path As String)
+        Friend Shared Sub RejectLinks(path As String)
             If (File.GetAttributes(path) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Reparse points are not accepted during catalog verification.")
             Dim folder = New FileInfo(path).Directory
             While folder IsNot Nothing
@@ -104,7 +107,10 @@ Namespace IndependentDismGui
                 RejectLinks(catalogPath)
                 Using member As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read),
                       catalogGuard As New FileStream(catalogPath, FileMode.Open, FileAccess.Read, FileShare.Read)
-                    Return VerifyMember(member, source, catalogPath)
+                    Dim audit = VerifyMember(member, source, catalogPath)
+                    If Not audit.Trusted Then Return audit
+                    catalogGuard.Position = 0
+                    Return New DismCatalogResult(audit.Status, audit.Detail, True, Convert.ToHexString(SHA256.HashData(catalogGuard)))
                 End Using
             Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is Win32Exception OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException OrElse TypeOf ex Is NotSupportedException
                 Return New DismCatalogResult("CAT unverified", ex.Message, False)
@@ -151,7 +157,7 @@ Namespace IndependentDismGui
                     .UnionChoice = 2UI,
                     .CatalogPointer = catalogPointer,
                     .StateAction = 1UI,
-                    .ProviderFlags = &H1080UI
+                    .ProviderFlags = &H3080UI ' Cached revocation; reject MD2/MD4.
                 }
                 Dim policy = AuthenticodePolicy
                 Dim rc As Integer
