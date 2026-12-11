@@ -110,14 +110,14 @@ Namespace IndependentDismGui
                     Dim audit = VerifyMember(member, source, catalogPath)
                     If Not audit.Trusted Then Return audit
                     catalogGuard.Position = 0
-                    Return New DismCatalogResult(audit.Status, audit.Detail, True, Convert.ToHexString(SHA256.HashData(catalogGuard)))
+                    Return New DismCatalogResult("INF/CAT trusted", audit.Detail & " Remaining package files and target kernel policy were not verified.", True, Convert.ToHexString(SHA256.HashData(catalogGuard)))
                 End Using
             Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is Win32Exception OrElse TypeOf ex Is DllNotFoundException OrElse TypeOf ex Is EntryPointNotFoundException OrElse TypeOf ex Is BadImageFormatException OrElse TypeOf ex Is NotSupportedException
                 Return New DismCatalogResult("CAT unverified", ex.Message, False)
             End Try
         End Function
 
-        Private Shared Function VerifyMember(member As FileStream, memberPath As String, catalogPath As String) As DismCatalogResult
+        Friend Shared Function VerifyMember(member As FileStream, memberPath As String, catalogPath As String) As DismCatalogResult
             Dim admin As IntPtr
             Dim subsystem = DriverSubsystem
             If Not CryptCATAdminAcquireContext2(admin, subsystem, "SHA256", IntPtr.Zero, 0UI) Then Throw New Win32Exception(Marshal.GetLastWin32Error(), "Could not acquire SHA-256 catalog context.")
@@ -172,9 +172,9 @@ Namespace IndependentDismGui
                     closeResult = WinVerifyTrust(New IntPtr(-1), policy, trust)
                 End Try
                 GC.KeepAlive(member)
-                If rc <> 0 Then Return New DismCatalogResult("CAT unverified", "SHA-256 INF membership / host Authenticode trust not established (0x" & rc.ToString("X8", CultureInfo.InvariantCulture) & "). Offline revocation data may be unavailable.", False)
+                If rc <> 0 Then Return New DismCatalogResult("CAT unverified", "SHA-256 member / host Authenticode trust not established (0x" & rc.ToString("X8", CultureInfo.InvariantCulture) & "). Offline revocation data may be unavailable.", False)
                 If closeResult <> 0 Then Return New DismCatalogResult("CAT unverified", "WinVerifyTrust state cleanup failed: 0x" & closeResult.ToString("X8", CultureInfo.InvariantCulture), False)
-                Return New DismCatalogResult("INF/CAT trusted", "INF SHA-256 membership and host Authenticode trust verified using cached revocation information. Remaining package files and target kernel policy were not verified.", True)
+                Return New DismCatalogResult("Member/CAT trusted", "SHA-256 catalog membership and host Authenticode trust verified using cached revocation information.", True)
             Finally
                 If catalogPointer <> IntPtr.Zero Then Marshal.FreeHGlobal(catalogPointer)
                 If tagString <> IntPtr.Zero Then Marshal.FreeHGlobal(tagString)
