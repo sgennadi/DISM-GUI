@@ -13,6 +13,8 @@ Namespace IndependentDismGui
         Private ReadOnly mount As DismMountRecord
         Private ReadOnly searchBox As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Search INF, provider, class, version..."}
         Private ReadOnly inboxBox As New CheckBox() With {.Text = "Include Windows inbox drivers", .AutoSize = True}
+        Private ReadOnly compareButton As New Button() With {.Text = "Compare INF folder", .AutoSize = True}
+        Private lastFolder As String = ""
         Private ReadOnly refreshButton As New Button() With {.Text = "Refresh", .AutoSize = True}
         Private ReadOnly status As New Label() With {.AutoSize = True, .Dock = DockStyle.Fill}
         Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .VirtualMode = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
@@ -34,13 +36,15 @@ Namespace IndependentDismGui
             layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.Controls.Add(New Label() With {.Text = selected.MountPath & " | Index " & selected.ImageIndex & " | Read-only inventory", .Dock = DockStyle.Fill, .AutoSize = True}, 0, 0)
-            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 3, .AutoSize = True}
+            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 4, .AutoSize = True}
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
+            filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             filters.Controls.Add(searchBox, 0, 0)
             filters.Controls.Add(inboxBox, 1, 0)
             filters.Controls.Add(refreshButton, 2, 0)
+            filters.Controls.Add(compareButton, 3, 0)
             layout.Controls.Add(filters, 0, 1)
             For Each header In New String() {"Published INF", "Original INF path", "Provider", "Class", "Version", "Date", "Inbox", "Boot critical", "Signature code", "Catalog"}
                 grid.Columns.Add(New DataGridViewTextBoxColumn() With {.HeaderText = header, .Name = header, .SortMode = DataGridViewColumnSortMode.NotSortable})
@@ -53,6 +57,7 @@ Namespace IndependentDismGui
             layout.Controls.Add(status, 0, 3)
             Me.Controls.Add(layout)
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
+            AddHandler compareButton.Click, AddressOf OpenComparison
             AddHandler searchBox.TextChanged, Sub(sender, e) ApplyFilter()
             AddHandler inboxBox.CheckedChanged, Sub(sender, e) ApplyFilter()
             AddHandler refreshButton.Click, Async Sub(sender, e)
@@ -66,10 +71,19 @@ Namespace IndependentDismGui
                                     End Sub
         End Sub
 
+        Private Sub OpenComparison(sender As Object, e As EventArgs)
+            If busy Then Return
+            Using dialog As New DismInfScanWindow(mount, lastFolder)
+                dialog.ShowDialog(Me)
+                lastFolder = dialog.SourceFolder
+            End Using
+        End Sub
+
         Private Async Function RefreshAsync() As Task
             If busy Then Return
             busy = True
             refreshButton.Enabled = False
+            compareButton.Enabled = False
             searchBox.Enabled = False
             inboxBox.Enabled = False
             records = Array.Empty(Of DismDriverRecord)()
@@ -84,6 +98,7 @@ Namespace IndependentDismGui
             Finally
                 busy = False
                 refreshButton.Enabled = True
+                compareButton.Enabled = True
                 searchBox.Enabled = True
                 inboxBox.Enabled = True
             End Try
