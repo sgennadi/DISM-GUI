@@ -197,6 +197,7 @@ Namespace IndependentDismGui
                                              Dim details As DismInfDetails = Nothing
                                              Dim fingerprint As String = ""
                                              Dim decision As DismInfDecision
+                                             Dim audit As DismCatalogResult = Nothing
                                              Try
                                                  RejectReparseAncestors(New FileInfo(inf).Directory)
                                                  If (File.GetAttributes(inf) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("INF path became a reparse point.")
@@ -219,11 +220,16 @@ Namespace IndependentDismGui
                                                      Next
                                                  End If
                                                  decision = DismDriverComparison.Evaluate(details, architecture, related.AsReadOnly())
+                                                 If details.Package.SignatureCode = 2 Then
+                                                     cancellation.ThrowIfCancellationRequested()
+                                                     audit = DismCatalogTrust.AuditInf(inf, details.Package.Catalog)
+                                                     If decision.Eligible AndAlso Not audit.Trusted Then decision = New DismInfDecision(audit.Status, audit.Detail, False)
+                                                 End If
                                                  If Not String.Equals(FingerprintInf(inf), fingerprint, StringComparison.Ordinal) Then Throw New IOException("The INF changed during inspection.")
                                              Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ArgumentException
                                                  decision = New DismInfDecision("Read failed / review", ex.Message, False)
                                              End Try
-                                             candidates.Add(New DismInfCandidate(inf, details, fingerprint, decision))
+                                             candidates.Add(New DismInfCandidate(inf, details, fingerprint, decision, audit))
                                          Next
                                          cancellation.ThrowIfCancellationRequested()
                                          MatchMount(LoadMountRecords(), current)
