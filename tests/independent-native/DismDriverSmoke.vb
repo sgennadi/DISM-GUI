@@ -46,7 +46,7 @@ Namespace NativeSmoke
         End Sub
 
         Private Function Candidate(root As String, relative As String, detail As DismInfDetails, arch As UInteger) As DismInfCandidate
-            Return New DismInfCandidate(Path.Combine(root, relative), detail, New String("A"c, 64), DismDriverComparison.Evaluate(detail, arch, Array.Empty(Of DismInfDetails)()))
+            Return New DismInfCandidate(Path.Combine(root, relative), detail, New String("A"c, 64), DismDriverComparison.Evaluate(detail, arch, Array.Empty(Of DismInfDetails)()), New DismCatalogResult("Synthetic test trust", "Policy unit test only", True, New String("B"c, 64)))
         End Function
 
         Private Sub ExpectStageRejected(scan As DismInfScanResult, selection As DismInfCandidate(), caption As String)
