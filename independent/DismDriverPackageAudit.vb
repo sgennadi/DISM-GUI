@@ -1,0 +1,120 @@
+Option Strict On
+Imports System
+Imports System.Collections.Generic
+Imports System.IO
+Imports System.Linq
+Imports System.Security.Cryptography
+Imports System.Text
+Imports System.Threading
+
+Namespace IndependentDismGui
+    Friend NotInheritable Class DismPackageAuditRow
+        Public ReadOnly Property RelativePath As String
+        Public ReadOnly Property Trusted As Boolean
+        Public ReadOnly Property Detail As String
+        Public ReadOnly Property Sha256 As String
+        Public Sub New(relativePath As String, trusted As Boolean, detail As String, fingerprint As String)
+            Me.RelativePath = relativePath
+            Me.Trusted = trusted
+            Me.Detail = detail
+            Sha256 = fingerprint
+        End Sub
+    End Class
+
+    Friend NotInheritable Class DismPackageAuditResult
+        Public ReadOnly Property Rows As IReadOnlyList(Of DismPackageAuditRow)
+        Public ReadOnly Property CatalogSha256 As String
+        Public ReadOnly Property AllPresentFilesTrusted As Boolean
+        Public Sub New(rows As IReadOnlyList(Of DismPackageAuditRow), catalogSha256 As String)
+            Me.Rows = rows
+            Me.CatalogSha256 = catalogSha256
+            AllPresentFilesTrusted = rows.Count > 0 AndAlso rows.All(Function(item) item.Trusted)
+        End Sub
+    End Class
+
+    ' Audits actual files in an isolated, single-INF source directory.
+    ' Does not establish completeness of INF dependencies or kernel policy.
+    Friend NotInheritable Class DismDriverPackageAudit
+        Private Const MaxFiles As Integer = 2048
+        Private Const MaxDirectories As Integer = 4096
+        Private Const MaxBytes As Long = 2147483648L
+
+        Private Shared Function CollectFiles(root As String, cancellation As CancellationToken) As String()
+            Dim pending As New Stack(Of DirectoryInfo)()
+            pending.Push(New DirectoryInfo(root))
+            Dim files As New List(Of String)()
+            Dim directories As Integer = 0
+            Dim total As Long = 0
+            While pending.Count > 0
+                cancellation.ThrowIfCancellationRequested()
+                Dim folder = pending.Pop()
+                directories += 1
+                If directories > MaxDirectories OrElse (folder.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Directory limit or reparse point in package source.")
+                For Each entry In folder.EnumerateFileSystemInfos()
+                    cancellation.ThrowIfCancellationRequested()
+                    If (entry.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Package contains a reparse point: " & entry.FullName)
+                    If (entry.Attributes And FileAttributes.Directory) <> 0 Then
+                        pending.Push(New DirectoryInfo(entry.FullName))
+                        If pending.Count > MaxDirectories Then Throw New IOException("Package directory limit exceeded.")
+                    Else
+                        Dim file As New FileInfo(entry.FullName)
+                        If file.Length > MaxBytes - total Then Throw New IOException("Package byte limit exceeded.")
+                        total += file.Length
+                        files.Add(file.FullName)
+                        If files.Count > MaxFiles Then Throw New IOException("Package file limit exceeded.")
+                    End If
+                Next
+            End While
+            files.Sort(StringComparer.OrdinalIgnoreCase)
+            Return files.ToArray()
+        End Function
+
+        Public Shared Function Audit(inf As String, catalog As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As DismPackageAuditResult
+            cancellation.ThrowIfCancellationRequested()
+            Dim source = Path.GetFullPath(inf)
+            If Not String.Equals(Path.GetExtension(source), ".inf", StringComparison.OrdinalIgnoreCase) Then Throw New ArgumentException("Select an INF file.")
+            Dim cat = DismCatalogTrust.ResolveCatalog(source, catalog)
+            Dim root = Path.GetDirectoryName(source)
+            DismCatalogTrust.RejectLinks(source)
+            DismCatalogTrust.RejectLinks(cat)
+            Dim files = CollectFiles(root, cancellation)
+            If files.Where(Function(file) String.Equals(Path.GetExtension(file), ".inf", StringComparison.OrdinalIgnoreCase)).Count() <> 1 Then Throw New IOException("Select a separate package directory containing exactly one INF.")
+            If files.Where(Function(file) String.Equals(Path.GetExtension(file), ".cat", StringComparison.OrdinalIgnoreCase)).Count() <> 1 Then Throw New IOException("Select a separate package directory containing exactly one CAT.")
+            If Not files.Contains(source, StringComparer.OrdinalIgnoreCase) OrElse Not files.Contains(cat, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("INF or CAT is missing from the package directory.")
+            Dim guards As New List(Of FileStream)()
+            Try
+                Dim lockedBytes As Long = 0
+                For Each file In files
+                    cancellation.ThrowIfCancellationRequested()
+                    DismCatalogTrust.RejectLinks(file)
+                    Dim guard As New FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    guards.Add(guard)
+                    If guard.Length > MaxBytes - lockedBytes Then Throw New IOException("Package byte limit exceeded.")
+                    lockedBytes += guard.Length
+                Next
+                Dim catalogIndex = Array.FindIndex(files, Function(file) String.Equals(file, cat, StringComparison.OrdinalIgnoreCase))
+                Dim catHash = Convert.ToHexString(SHA256.HashData(guards(catalogIndex)))
+                Dim rows As New List(Of DismPackageAuditRow)()
+                For i As Integer = 0 To files.Length - 1
+                    cancellation.ThrowIfCancellationRequested()
+                    If i = catalogIndex Then Continue For
+                    Dim relative = Path.GetRelativePath(root, files(i))
+                    If progress IsNot Nothing Then progress.Report((i + 1) & "/" & files.Length & "  " & relative)
+                    Dim audit = DismCatalogTrust.VerifyMember(guards(i), files(i), cat)
+                    guards(i).Position = 0
+                    Dim fingerprint = Convert.ToHexString(SHA256.HashData(guards(i)))
+                    rows.Add(New DismPackageAuditRow(relative, audit.Trusted, audit.Detail, fingerprint))
+                Next
+                cancellation.ThrowIfCancellationRequested()
+                If Not CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package directory changed during audit. Retry after stopping source modifications.")
+                guards(catalogIndex).Position = 0
+                If Not String.Equals(Convert.ToHexString(SHA256.HashData(guards(catalogIndex))), catHash, StringComparison.Ordinal) Then Throw New IOException("Catalog changed during audit.")
+                Return New DismPackageAuditResult(rows.AsReadOnly(), catHash)
+            Finally
+                For i As Integer = guards.Count - 1 To 0 Step -1
+                    guards(i).Dispose()
+                Next
+            End Try
+        End Function
+    End Class
+End Namespace
