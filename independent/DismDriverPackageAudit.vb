@@ -100,10 +100,15 @@ Namespace IndependentDismGui
                     If i = catalogIndex Then Continue For
                     Dim relative = Path.GetRelativePath(root, files(i))
                     If progress IsNot Nothing Then progress.Report((i + 1) & "/" & files.Length & "  " & relative)
-                    Dim audit = DismCatalogTrust.VerifyMember(guards(i), files(i), cat)
+                    Dim memberResult As DismCatalogResult
+                    Try
+                        memberResult = DismCatalogTrust.VerifyMember(guards(i), files(i), cat)
+                    Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is System.ComponentModel.Win32Exception OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is UnauthorizedAccessException
+                        memberResult = New DismCatalogResult("Member/CAT unverified", ex.Message, False)
+                    End Try
                     guards(i).Position = 0
                     Dim fingerprint = Convert.ToHexString(SHA256.HashData(guards(i)))
-                    rows.Add(New DismPackageAuditRow(relative, audit.Trusted, audit.Detail, fingerprint))
+                    rows.Add(New DismPackageAuditRow(relative, memberResult.Trusted, memberResult.Detail, fingerprint))
                 Next
                 cancellation.ThrowIfCancellationRequested()
                 If Not CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package directory changed during audit. Retry after stopping source modifications.")
