@@ -46,10 +46,14 @@ Namespace IndependentDismGui
             For Each group In groups
                 If group.Count() <> 1 Then Continue For
                 Dim item = group.First()
-                If item.Decision.Eligible AndAlso item.Details.Package.SignatureCode = 2 AndAlso Not item.Details.Package.BootCritical Then result.Add(item)
+                If item.Decision.Eligible AndAlso HasTrustedCatalog(item) AndAlso item.Details.Package.SignatureCode = 2 AndAlso Not item.Details.Package.BootCritical Then result.Add(item)
             Next
             If result.Count > MaxBatch Then result.Clear()
             Return result.AsReadOnly()
+        End Function
+
+        Private Shared Function HasTrustedCatalog(item As DismInfCandidate) As Boolean
+            Return item IsNot Nothing AndAlso item.CatalogAudit IsNot Nothing AndAlso item.CatalogAudit.Trusted AndAlso item.CatalogAudit.CatalogSha256 IsNot Nothing AndAlso item.CatalogAudit.CatalogSha256.Length = 64 AndAlso item.CatalogAudit.CatalogSha256.All(Function(c) Uri.IsHexDigit(c))
         End Function
 
         Public Shared Sub ValidateSelection(scan As DismInfScanResult, selected As IReadOnlyList(Of DismInfCandidate))
@@ -64,7 +68,7 @@ Namespace IndependentDismGui
             For Each item In selected
                 If item Is Nothing OrElse Not scan.Candidates.Contains(item) OrElse item.Decision Is Nothing OrElse Not item.Decision.Eligible OrElse item.Details Is Nothing OrElse item.Details.Package Is Nothing Then Throw New InvalidOperationException("Selection contains an unverified candidate. Rescan first.")
                 Dim p = item.Details.Package
-                If p.InBox OrElse p.SignatureCode <> 2 OrElse String.IsNullOrWhiteSpace(item.Fingerprint) OrElse Not names.Add(Path.GetFileName(p.OriginalFile)) OrElse Not paths.Add(item.InfPath) Then Throw New InvalidOperationException("Unsigned, duplicate or ambiguous INF selection. Choose one verified package per original INF name.")
+                If p.InBox OrElse p.SignatureCode <> 2 OrElse Not HasTrustedCatalog(item) OrElse String.IsNullOrWhiteSpace(item.Fingerprint) OrElse Not names.Add(Path.GetFileName(p.OriginalFile)) OrElse Not paths.Add(item.InfPath) Then Throw New InvalidOperationException("Untrusted, unsigned, duplicate or ambiguous INF selection. Choose one verified package per original INF name.")
             Next
         End Sub
 
@@ -92,12 +96,21 @@ Namespace IndependentDismGui
             Return source
         End Function
 
+        Private Shared Function OpenStageCatalog(item As DismInfCandidate, source As String) As FileStream
+            Dim cat = DismCatalogTrust.ResolveCatalog(source, item.Details.Package.Catalog)
+            DismCatalogTrust.RejectLinks(cat)
+            Return New FileStream(cat, FileMode.Open, FileAccess.Read, FileShare.Read)
+        End Function
+
         Private Shared Function ValidateStageCandidate(session As UInteger, scan As DismInfScanResult, item As DismInfCandidate, source As String, guard As FileStream, installed As IReadOnlyList(Of DismDriverRecord), cancellation As CancellationToken) As DismInfDetails
             cancellation.ThrowIfCancellationRequested()
             guard.Position = 0
             If Not String.Equals(Convert.ToHexString(SHA256.HashData(guard)), item.Fingerprint, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("INF changed after scanning. Rescan the source folder.")
             Dim actual = ReadInfDetails(session, source)
             If Not DismDriverStagePolicy.SameDetails(item.Details, actual, scan.Architecture) Then Throw New IOException("Driver identity or signature status changed. Rescan the source folder.")
+            If actual.Package.BootCritical <> item.Details.Package.BootCritical OrElse Not String.Equals(DismCatalogTrust.ResolveCatalog(source, actual.Package.Catalog), DismCatalogTrust.ResolveCatalog(source, item.Details.Package.Catalog), StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Catalog identity or boot-critical state changed. Rescan.")
+            Dim audit = DismCatalogTrust.AuditInf(source, actual.Package.Catalog)
+            If Not audit.Trusted OrElse Not String.Equals(audit.CatalogSha256, item.CatalogAudit.CatalogSha256, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("INF/CAT trust or catalog fingerprint changed. Rescan. " & audit.Detail)
             Dim related As New List(Of DismInfDetails)()
             For Each existing In installed
                 cancellation.ThrowIfCancellationRequested()
@@ -145,7 +158,7 @@ Namespace IndependentDismGui
                                          For Each item In selected
                                              cancellation.ThrowIfCancellationRequested()
                                              Dim source = ResolveStagePath(scan, item, current)
-                                             Using guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
+                                             Using guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read), catalogGuard As FileStream = OpenStageCatalog(item, source)
                                                  ValidateStageCandidate(session, scan, item, source, guard, initial, cancellation)
                                              End Using
                                          Next
@@ -157,7 +170,7 @@ Namespace IndependentDismGui
                                                  MatchMount(LoadMountRecords(), current)
                                                  Dim source = ResolveStagePath(scan, item, current)
                                                  Dim installed = LoadDriverPackages(session)
-                                                 Using guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
+                                                 Using guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read), catalogGuard As FileStream = OpenStageCatalog(item, source)
                                                      Dim actual = ValidateStageCandidate(session, scan, item, source, guard, installed, cancellation)
                                                      cancellation.ThrowIfCancellationRequested()
                                                      attempted = True
