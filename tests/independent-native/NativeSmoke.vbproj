@@ -21,5 +21,6 @@
     <Compile Include="../../independent/DismDriverInventory.vb" Link="DismDriverInventory.vb" />
     <Compile Include="../../independent/DismDriverComparison.vb" Link="DismDriverComparison.vb" />
     <Compile Include="../../independent/DismInfScan.vb" Link="DismInfScan.vb" />
+    <Compile Include="../../independent/DismDriverAdd.vb" Link="DismDriverAdd.vb" />
   </ItemGroup>
 </Project>

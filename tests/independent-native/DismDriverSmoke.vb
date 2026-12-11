@@ -45,6 +45,56 @@ Namespace NativeSmoke
             Require(Not DismDriverComparison.Evaluate(candidate, 9UI, Nothing).Eligible, "missing inventory not selected")
         End Sub
 
+        Private Function Candidate(root As String, relative As String, detail As DismInfDetails, arch As UInteger) As DismInfCandidate
+            Return New DismInfCandidate(Path.Combine(root, relative), detail, New String("A"c, 64), DismDriverComparison.Evaluate(detail, arch, Array.Empty(Of DismInfDetails)()))
+        End Function
+
+        Private Sub ExpectStageRejected(scan As DismInfScanResult, selection As DismInfCandidate(), caption As String)
+            Dim rejected As Boolean = False
+            Try
+                DismDriverStagePolicy.ValidateSelection(scan, selection)
+            Catch ex As Exception When TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is NotSupportedException
+                rejected = True
+            End Try
+            Require(rejected, caption)
+        End Sub
+
+        Public Sub TestStagePolicy()
+            Dim root = Path.Combine(Path.GetTempPath(), "stage-policy")
+            Dim detail = Inf("2.0.0.0", "2026-01-01")
+            Dim good = Candidate(root, "a\vendor.inf", detail, 9UI)
+            Dim duplicate = Candidate(root, "b\vendor.inf", detail, 9UI)
+            Dim unsigned = Candidate(root, "c\vendor.inf", Inf("3.0.0.0", "2026-01-02", signature:=1), 9UI)
+            Dim uniqueScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {good}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(uniqueScan).SequenceEqual(New DismInfCandidate() {good}), "unique eligible driver selected automatically")
+            DismDriverStagePolicy.ValidateSelection(uniqueScan, New DismInfCandidate() {good})
+            Require(True, "unique reviewed selection accepted")
+            Dim ambiguous As New DismInfScanResult(9UI, root, New DismInfCandidate() {good, duplicate}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(ambiguous).Count = 0, "duplicate INF family excluded from automatic selection")
+            ExpectStageRejected(ambiguous, New DismInfCandidate() {good, duplicate}, "duplicate original INF selection rejected")
+            ExpectStageRejected(uniqueScan, New DismInfCandidate() {duplicate}, "unreviewed candidate rejected")
+            ExpectStageRejected(uniqueScan, Array.Empty(Of DismInfCandidate)(), "empty staging request rejected")
+            Dim unsignedScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {unsigned}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(unsignedScan).Count = 0, "unsigned package excluded from selection")
+            ExpectStageRejected(unsignedScan, New DismInfCandidate() {unsigned}, "unsigned staging request rejected")
+            Dim x86 = Candidate(root, "x86\vendor.inf", Inf("2.0.0.0", "2026-01-01", arch:=0UI), 0UI)
+            Dim x86Scan As New DismInfScanResult(0UI, root, New DismInfCandidate() {x86}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(x86Scan).Count = 0, "x86 staging disabled without independent signature validation")
+            ExpectStageRejected(x86Scan, New DismInfCandidate() {x86}, "x86 staging request rejected")
+            Dim arm = Candidate(root, "arm64\vendor.inf", Inf("2.0.0.0", "2026-01-01", arch:=12UI), 12UI)
+            Dim armScan As New DismInfScanResult(12UI, root, New DismInfCandidate() {arm}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(armScan).Count = 1, "ARM64 eligible package selected")
+            Dim criticalPackage As New DismDriverRecord("oem99.inf", "critical.inf", "Vendor", "Net", "2.0.0.0", "2026-01-01", False, True, 2, "critical.cat")
+            Dim criticalDetails As New DismInfDetails(criticalPackage, detail.ClassGuid, detail.Hardware)
+            Dim critical = Candidate(root, "critical.inf", criticalDetails, 9UI)
+            Dim criticalScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {critical}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(criticalScan).Count = 0, "boot critical packages require explicit selection")
+            Require(DismDriverStagePolicy.SameDetails(detail, detail, 9UI), "same staged metadata accepted")
+            Require(Not DismDriverStagePolicy.SameDetails(detail, Inf("2.1.0.0", "2026-01-01"), 9UI), "changed version rejected during revalidation")
+            Require(Not DismDriverStagePolicy.SameDetails(detail, Inf("2.0.0.0", "2026-01-01", signature:=1), 9UI), "changed signature rejected during revalidation")
+            Require(Not DismDriverStagePolicy.SameDetails(detail, detail, 12UI), "missing architecture hardware IDs rejected")
+        End Sub
+
         Public Sub TestNativeOnline()
             Require(DismNativeInventory.IsAdministrator(), "driver inventory test has administrator privileges")
             Dim records = DismNativeInventory.ReadOnlineDrivers()

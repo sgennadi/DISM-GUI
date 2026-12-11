@@ -176,6 +176,7 @@ Namespace NativeSmoke
             DismMountSmoke.TestRecoveryPolicy()
             DismDriverSmoke.TestFilters()
             DismDriverSmoke.TestComparison()
+            DismDriverSmoke.TestStagePolicy()
             If String.Equals(Environment.GetEnvironmentVariable("TARGET_ARCH"), "x64", StringComparison.OrdinalIgnoreCase) Then
                 DismMountSmoke.Run(image)
                 DismDriverSmoke.TestNativeOnline()
