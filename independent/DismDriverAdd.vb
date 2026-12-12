@@ -84,7 +84,7 @@ Namespace IndependentDismGui
             Dim names As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
             Dim paths As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
             For Each item In selected
-                If item Is Nothing OrElse Not scan.Candidates.Contains(item) OrElse item.Decision Is Nothing OrElse Not item.Decision.Eligible OrElse item.Details Is Nothing OrElse item.Details.Package Is Nothing Then Throw New InvalidOperationException("Selection contains an unverified candidate. Rescan first.")
+                If item Is Nothing OrElse Not scan.ContainsCandidate(item) OrElse item.Decision Is Nothing OrElse Not item.Decision.Eligible OrElse item.Details Is Nothing OrElse item.Details.Package Is Nothing Then Throw New InvalidOperationException("Selection contains an unverified candidate. Rescan first.")
                 Dim p = item.Details.Package
                 If p.InBox OrElse p.SignatureCode <> 2 OrElse Not HasReviewedPackage(item) OrElse String.IsNullOrWhiteSpace(item.Fingerprint) OrElse Not paths.Add(item.InfPath) Then Throw New InvalidOperationException("Untrusted, incomplete package audit, unsigned, duplicate or ambiguous INF selection.")
                 For Each name In SelectionNames(item)

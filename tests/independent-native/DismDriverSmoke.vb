@@ -68,6 +68,11 @@ Namespace NativeSmoke
             Dim unsigned = Candidate(root, "c\vendor.inf", Inf("3.0.0.0", "2026-01-02", signature:=1), 9UI)
             Dim uniqueScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {good}, 0)
             Require(DismDriverStagePolicy.DefaultSelection(uniqueScan).SequenceEqual(New DismInfCandidate() {good}), "unique eligible driver selected automatically")
+            Dim mutableCandidates As DismInfCandidate() = {good}
+            Dim snapshot As New DismInfScanResult(9UI, root, mutableCandidates, 0)
+            mutableCandidates(0) = duplicate
+            Require(snapshot.Candidates(0) Is good AndAlso snapshot.ContainsCandidate(good) AndAlso Not snapshot.ContainsCandidate(duplicate), "scan selection index is immutable and uses candidate identity")
+            ExpectStageRejected(snapshot, New DismInfCandidate() {duplicate}, "replacement outside immutable scan rejected")
             Dim noAudit As New DismInfCandidate(good.InfPath, good.Details, good.Fingerprint, good.Decision)
             Dim noAuditScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {noAudit}, 0)
             Require(DismDriverStagePolicy.DefaultSelection(noAuditScan).Count = 0, "missing independent catalog audit blocks auto-selection")

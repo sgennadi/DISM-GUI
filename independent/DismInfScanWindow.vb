@@ -1,6 +1,7 @@
 Option Strict On
 Imports System
 Imports System.Drawing
+Imports System.Diagnostics
 Imports System.Collections.Generic
 Imports System.IO
 Imports System.Linq
@@ -22,6 +23,9 @@ Namespace IndependentDismGui
         Private ReadOnly auditButton As New Button() With {.Text = "Audit package", .AutoSize = True, .Enabled = False}
         Private ReadOnly addButton As New Button() With {.Text = "Add selected to WIM", .AutoSize = True, .Enabled = False}
         Private ReadOnly chosen As New HashSet(Of DismInfCandidate)()
+        Private ReadOnly filterTimer As New System.Windows.Forms.Timer() With {.Interval = 180}
+        Private filtering As Boolean
+        Private visibleCandidates As New HashSet(Of DismInfCandidate)()
         Private stageActive As Boolean
         Private ReadOnly status As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True}
         Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = False, .VirtualMode = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .MultiSelect = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
@@ -36,10 +40,12 @@ Namespace IndependentDismGui
             folderBox.Text = If(initialFolder, "")
             Text = "Driver Studio - INF comparison"
             StartPosition = FormStartPosition.CenterParent
+            AutoScaleDimensions = New SizeF(96.0F, 96.0F)
             AutoScaleMode = AutoScaleMode.Dpi
-            Size = New Size(1240, 730)
-            MinimumSize = New Size(760, 470)
-            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 6, .Padding = New Padding(12)}
+            Size = New Size(1120, 700)
+            MinimumSize = New Size(640, 400)
+            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 7, .Padding = New Padding(8)}
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
@@ -48,16 +54,14 @@ Namespace IndependentDismGui
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.Controls.Add(New Label() With {.Text = mount.ImagePath & " | Index " & mount.ImageIndex & If(mount.Mode = 0, " | Read/write mount", " | Read-only comparison"), .Dock = DockStyle.Fill, .AutoEllipsis = True, .Height = 24}, 0, 0)
 
-            Dim sourceRow As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
-            sourceRow.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-            For i As Integer = 1 To 3
-                sourceRow.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            Next
-            sourceRow.Controls.Add(folderBox, 0, 0)
-            sourceRow.Controls.Add(chooseButton, 1, 0)
-            sourceRow.Controls.Add(refreshButton, 2, 0)
-            sourceRow.Controls.Add(cancelOperationButton, 3, 0)
-            layout.Controls.Add(sourceRow, 0, 1)
+            ' Give the path its own row; action buttons may wrap on narrow
+            ' screens instead of squeezing or clipping the source field.
+            layout.Controls.Add(folderBox, 0, 1)
+            Dim sourceActions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
+            sourceActions.Controls.Add(refreshButton)
+            sourceActions.Controls.Add(chooseButton)
+            sourceActions.Controls.Add(cancelOperationButton)
+            layout.Controls.Add(sourceActions, 0, 2)
             Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 76))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 24))
@@ -65,20 +69,30 @@ Namespace IndependentDismGui
             filterBox.SelectedIndex = 0
             filters.Controls.Add(searchBox, 0, 0)
             filters.Controls.Add(filterBox, 1, 0)
-            layout.Controls.Add(filters, 0, 2)
+            layout.Controls.Add(filters, 0, 3)
             For Each header In New String() {"INF path", "Provider", "Class", "Version", "Date", "Result", "Reason"}
                 grid.Columns.Add(New DataGridViewTextBoxColumn() With {.HeaderText = header, .Name = header, .ReadOnly = True, .SortMode = DataGridViewColumnSortMode.NotSortable})
             Next
             grid.Columns.Add(New DataGridViewCheckBoxColumn() With {.Name = "Include", .HeaderText = "Add", .FillWeight = 45, .SortMode = DataGridViewColumnSortMode.NotSortable})
-            grid.Columns(0).FillWeight = 200
-            grid.Columns(6).FillWeight = 220
+            grid.Columns(0).FillWeight = 170
+            grid.Columns(6).FillWeight = 200
+            grid.Columns(7).DisplayIndex = 0
+            grid.Columns(7).MinimumWidth = 44
+            grid.Columns(7).FillWeight = 40
+            grid.Columns(0).MinimumWidth = 110
+            grid.Columns(5).MinimumWidth = 82
+            grid.Columns(6).MinimumWidth = 120
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None
             grid.ShowCellToolTips = True
-            layout.Controls.Add(grid, 0, 3)
-            Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .FlowDirection = FlowDirection.RightToLeft}
+            layout.Controls.Add(grid, 0, 4)
+            Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .FlowDirection = FlowDirection.RightToLeft, .WrapContents = True}
             actions.Controls.Add(addButton)
             actions.Controls.Add(auditButton)
-            layout.Controls.Add(actions, 0, 4)
-            layout.Controls.Add(status, 0, 5)
+            layout.Controls.Add(actions, 0, 5)
+            layout.Controls.Add(status, 0, 6)
+            AddHandler layout.SizeChanged, Sub(sender, e)
+                                               status.MaximumSize = New Size(Math.Max(1, layout.ClientSize.Width - layout.Padding.Horizontal - status.Margin.Horizontal), 0)
+                                           End Sub
             Me.Controls.Add(layout)
 
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
@@ -91,10 +105,23 @@ Namespace IndependentDismGui
                                                           End Sub
             AddHandler addButton.Click, AddressOf AddSelected
             AddHandler auditButton.Click, AddressOf AuditSelectedPackage
-            AddHandler grid.SelectionChanged, Sub(sender, e) UpdateAuditButton()
+            AddHandler grid.SelectionChanged, Sub(sender, e)
+                                                  If Not filtering Then UpdateAuditButton()
+                                              End Sub
             AddHandler grid.CellToolTipTextNeeded, AddressOf ReadTooltip
-            AddHandler searchBox.TextChanged, Sub(sender, e) ApplyFilter()
-            AddHandler filterBox.SelectedIndexChanged, Sub(sender, e) ApplyFilter()
+            AddHandler searchBox.TextChanged, Sub(sender, e)
+                                                  filterTimer.Stop()
+                                                  If result IsNot Nothing AndAlso cancellation Is Nothing Then filterTimer.Start()
+                                              End Sub
+            AddHandler filterTimer.Tick, Sub(sender, e)
+                                             filterTimer.Stop()
+                                             If cancellation Is Nothing Then ApplyFilter()
+                                         End Sub
+            AddHandler filterBox.SelectedIndexChanged, Sub(sender, e)
+                                                           filterTimer.Stop()
+                                                           ApplyFilter()
+                                                       End Sub
+            AddHandler FormClosed, Sub(sender, e) filterTimer.Dispose()
             AddHandler chooseButton.Click, AddressOf ChooseFolder
             AddHandler refreshButton.Click, Async Sub(sender, e)
                                                 Await ScanAsync()
@@ -102,11 +129,43 @@ Namespace IndependentDismGui
             AddHandler cancelOperationButton.Click, Sub(sender, e) RequestCancel()
             AddHandler FormClosing, AddressOf HandleWindowClosing
             AddHandler Shown, Async Sub(sender, e)
+                                  FitWorkingArea(Me)
                                   If Directory.Exists(folderBox.Text) Then Await ScanAsync()
                               End Sub
             refreshButton.Enabled = Directory.Exists(folderBox.Text)
             status.Text = "Choose a trusted driver folder to compare."
         End Sub
+
+        ' Clamp already-scaled WinForms bounds to the actual monitor work area.
+        ' This also keeps dialogs usable at 200% DPI on smaller displays.
+        Private Shared Sub FitWorkingArea(window As Form)
+            Dim area = Screen.FromControl(window).WorkingArea
+            Dim minimum = window.MinimumSize
+            window.MinimumSize = New Size(Math.Min(minimum.Width, area.Width), Math.Min(minimum.Height, area.Height))
+            Dim actual As New Size(Math.Min(window.Width, area.Width), Math.Min(window.Height, area.Height))
+            Dim left = Math.Max(area.Left, Math.Min(window.Left, area.Right - actual.Width))
+            Dim top = Math.Max(area.Top, Math.Min(window.Top, area.Bottom - actual.Height))
+            window.Bounds = New Rectangle(New Point(left, top), actual)
+        End Sub
+
+        ' A native package audit can emit thousands of status updates.
+        ' Throttle before posting to the UI synchronization context.
+        Private NotInheritable Class ScanProgress
+            Implements IProgress(Of String)
+            Private ReadOnly receiver As IProgress(Of String)
+            Private last As Long
+            Private started As Boolean
+            Public Sub New(callback As Action(Of String))
+                receiver = New Progress(Of String)(callback)
+            End Sub
+            Public Sub Report(message As String) Implements IProgress(Of String).Report
+                Dim now = Stopwatch.GetTimestamp()
+                If started AndAlso Stopwatch.GetElapsedTime(last, now).TotalMilliseconds < 100 Then Return
+                started = True
+                last = now
+                receiver.Report(message)
+            End Sub
+        End Class
 
         Public ReadOnly Property SourceFolder As String
             Get
@@ -140,6 +199,7 @@ Namespace IndependentDismGui
 
         Private Async Function ScanAsync() As Task
             If cancellation IsNot Nothing OrElse Not Directory.Exists(folderBox.Text) Then Return
+            filterTimer.Stop()
             Dim source = folderBox.Text
             Dim tokenSource As New CancellationTokenSource()
             cancellation = tokenSource
@@ -149,13 +209,14 @@ Namespace IndependentDismGui
             auditButton.Enabled = False
             grid.RowCount = 0
             rows = Array.Empty(Of DismInfCandidate)()
+            visibleCandidates.Clear()
             chooseButton.Enabled = False
             refreshButton.Enabled = False
             cancelOperationButton.Enabled = True
             searchBox.Enabled = False
             filterBox.Enabled = False
             status.Text = "Reading driver folder and mounted image..."
-            Dim progress As New Progress(Of String)(Sub(message)
+            Dim progress As New ScanProgress(Sub(message)
                                                         If cancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then status.Text = message
                                                     End Sub)
             Try
@@ -210,13 +271,32 @@ Namespace IndependentDismGui
         End Function
 
         Private Sub ApplyFilter()
-            If result Is Nothing Then Return
-            grid.RowCount = 0
-            rows = result.Candidates.Where(Function(item) Matches(item)).ToArray()
-            grid.RowCount = rows.Length
-            grid.Invalidate()
+            If result Is Nothing OrElse filtering Then Return
+            filterTimer.Stop()
+            Dim previous As DismInfCandidate = Nothing
+            If grid.CurrentCell IsNot Nothing AndAlso grid.CurrentCell.RowIndex >= 0 AndAlso grid.CurrentCell.RowIndex < rows.Length Then previous = rows(grid.CurrentCell.RowIndex)
+            Dim previousColumn = If(grid.CurrentCell Is Nothing, 0, grid.CurrentCell.ColumnIndex)
+            Dim nextRows = result.Candidates.Where(Function(item) Matches(item)).ToArray()
+            If Not rows.SequenceEqual(nextRows) Then
+                filtering = True
+                grid.SuspendLayout()
+                Try
+                    grid.EndEdit()
+                    grid.RowCount = 0
+                    rows = nextRows
+                    visibleCandidates = New HashSet(Of DismInfCandidate)(rows)
+                    grid.RowCount = rows.Length
+                    If previous IsNot Nothing Then
+                        Dim index = Array.IndexOf(rows, previous)
+                        If index >= 0 Then grid.CurrentCell = grid.Rows(index).Cells(previousColumn)
+                    End If
+                Finally
+                    grid.ResumeLayout()
+                    filtering = False
+                End Try
+                grid.Invalidate()
+            End If
             UpdateSelectionStatus()
-            UpdateAuditButton()
         End Sub
 
         Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
@@ -250,7 +330,7 @@ Namespace IndependentDismGui
             If result Is Nothing Then Return
             UpdateAddButton()
             UpdateAuditButton()
-            Dim hidden = chosen.Count - rows.Where(Function(item) chosen.Contains(item)).Count()
+            Dim hidden = chosen.Count - chosen.Where(Function(item) visibleCandidates.Contains(item)).Count()
             status.Text = ArchitectureText(result.Architecture) & " | " & rows.Length & "/" & result.Candidates.Count & " INF shown | " & chosen.Count & " selected (" & hidden & " hidden by filters) | " & result.SkippedLinks & " links skipped."
             If target.Mode <> 0 Then
                 status.Text &= " Read-only mount."
@@ -300,6 +380,8 @@ Namespace IndependentDismGui
                 layout.Controls.Add(actions, 0, 1)
                 review.Controls.Add(layout)
                 review.CancelButton = cancel
+                review.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
+                AddHandler review.Shown, Sub(senderForm, eventArgs) FitWorkingArea(review)
                 If review.ShowDialog(Me) <> DialogResult.OK Then Return
             End Using
             Dim tokenSource As New CancellationTokenSource()
@@ -315,7 +397,7 @@ Namespace IndependentDismGui
             searchBox.Enabled = False
             filterBox.Enabled = False
             status.Text = "Revalidating selected drivers..."
-            Dim progress As New Progress(Of String)(Sub(message)
+            Dim progress As New ScanProgress(Sub(message)
                                                         If cancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then status.Text = "Staging " & message
                                                     End Sub)
             Dim report As DismDriverStageResult = Nothing
@@ -334,6 +416,7 @@ Namespace IndependentDismGui
                 result = Nothing
                 grid.RowCount = 0
                 rows = Array.Empty(Of DismInfCandidate)()
+                visibleCandidates.Clear()
                 chooseButton.Enabled = True
                 refreshButton.Enabled = Directory.Exists(folderBox.Text)
                 cancelOperationButton.Enabled = False
@@ -376,6 +459,8 @@ Namespace IndependentDismGui
                 layout.Controls.Add(closeButton, 0, 2)
                 dialog.Controls.Add(layout)
                 dialog.CancelButton = closeButton
+                dialog.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
+                AddHandler dialog.Shown, Sub(senderForm, eventArgs) FitWorkingArea(dialog)
                 dialog.ShowDialog(Me)
             End Using
         End Sub
@@ -417,7 +502,7 @@ Namespace IndependentDismGui
             searchBox.Enabled = False
             filterBox.Enabled = False
             status.Text = "Auditing the highlighted INF package..."
-            Dim progress As New Progress(Of String)(Sub(message)
+            Dim progress As New ScanProgress(Sub(message)
                                                         If cancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then status.Text = "Auditing " & message
                                                     End Sub)
             Dim report As DismPackageAuditResult = Nothing
@@ -483,6 +568,8 @@ Namespace IndependentDismGui
                 layout.Controls.Add(closeButton, 0, 3)
                 dialog.Controls.Add(layout)
                 dialog.CancelButton = closeButton
+                dialog.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
+                AddHandler dialog.Shown, Sub(senderForm, eventArgs) FitWorkingArea(dialog)
                 dialog.ShowDialog(Me)
             End Using
         End Sub

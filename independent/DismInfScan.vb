@@ -15,13 +15,19 @@ Namespace IndependentDismGui
         Public ReadOnly Property Folder As String
         Public ReadOnly Property Candidates As IReadOnlyList(Of DismInfCandidate)
         Public ReadOnly Property SkippedLinks As Integer
+        Private ReadOnly candidateSet As HashSet(Of DismInfCandidate)
 
         Public Sub New(architecture As UInteger, folder As String, candidates As IReadOnlyList(Of DismInfCandidate), skippedLinks As Integer)
             Me.Architecture = architecture
             Me.Folder = folder
-            Me.Candidates = candidates
+            Me.Candidates = Array.AsReadOnly(candidates.ToArray())
+            candidateSet = New HashSet(Of DismInfCandidate)(Me.Candidates)
             Me.SkippedLinks = skippedLinks
         End Sub
+
+        Friend Function ContainsCandidate(item As DismInfCandidate) As Boolean
+            Return candidateSet.Contains(item)
+        End Function
     End Class
 
     Partial Friend NotInheritable Class DismNativeInventory
