@@ -36,6 +36,8 @@ Namespace NativeSmoke
                 Dim x64 = DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None)
                 Require(x64.Problems.Count = 0 AndAlso x64.RequiredFiles.Contains("x64\bin\driver.sys"), "x64 disk decoration and subdirectory resolved")
                 Require(x64.Advisory.Contains("Include: netclass.inf") AndAlso x64.Advisory.Contains("Needs: Example.Install") AndAlso x64.Advisory.Contains("CopyFiles: CopyList"), "INF references reported")
+                Require(x64.Advisory.Contains("CopyFiles mapped: driver.sys (CopyList)") AndAlso Not x64.Advisory.Any(Function(item) item.Contains("renamed.sys")), "renamed CopyFiles entry uses original source filename")
+                Require(x64.Advisory.Contains("CopyFiles mapped: extra.dll"), "direct CopyFiles source resolved")
                 Dim arm = DismInfDependencyAudit.Inspect(inf, 12UI, package, CancellationToken.None)
                 Require(arm.RequiredFiles.Contains("arm64\native\driver.sys") AndAlso arm.Problems.Any(Function(item) item.Contains("arm64\extra.dll")), "ARM64 override applied and untrusted source rejected")
                 Dim rejected As Boolean = False
@@ -45,6 +47,18 @@ Namespace NativeSmoke
                     rejected = True
                 End Try
                 Require(rejected, "dependency preflight blocks staging")
+                Dim original = File.ReadAllText(inf)
+                File.AppendAllLines(inf, New String() {"[ExtraInstall.NTarm64]", "CopyINF=Other.inf"})
+                Dim recursive = DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None)
+                Require(recursive.Problems.Any(Function(item) item.Contains("CopyINF") AndAlso item.Contains("Other.inf")), "potential recursive package import is blocked even across architecture sections")
+                rejected = False
+                Try
+                    recursive.RequireValid()
+                Catch ex As IOException
+                    rejected = True
+                End Try
+                Require(rejected, "CopyINF cannot authorize another unaudited driver package")
+                File.WriteAllText(inf, original)
                 File.AppendAllLines(inf, New String() {"[SourceDisksFiles.amd64]", "unsafe.sys=1,..\escape"})
                 rejected = False
                 Try

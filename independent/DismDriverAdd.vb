@@ -148,9 +148,13 @@ Namespace IndependentDismGui
         Private Shared Function VerifyStagedDriver(session As UInteger, actual As DismInfDetails, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord)) As String
             Dim previous As New HashSet(Of String)(before.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
             Dim after = LoadDriverPackages(session)
+            Dim newPackages = after.Where(Function(item) Not item.InBox AndAlso Not previous.Contains(item.PublishedName)).ToArray()
+            If newPackages.Length <> 1 Then Throw New IOException("Expected exactly one new third-party package; found " & newPackages.Length & ". Review the mount before committing.")
+            Dim afterNames As New HashSet(Of String)(after.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
+            If before.Any(Function(item) Not item.InBox AndAlso Not afterNames.Contains(item.PublishedName)) Then Throw New IOException("A previously installed third-party package disappeared. Review the mount before committing.")
             Dim matching As New List(Of String)()
-            For Each item In after
-                If item.InBox OrElse previous.Contains(item.PublishedName) OrElse Not DismDriverComparison.SameOriginal(item, actual.Package) OrElse Not DismDriverComparison.SameText(item.Version, actual.Package.Version) Then Continue For
+            For Each item In newPackages
+                If Not DismDriverComparison.SameOriginal(item, actual.Package) OrElse Not DismDriverComparison.SameText(item.Version, actual.Package.Version) Then Continue For
                 Dim detail = ReadInfDetails(session, item.PublishedName)
                 If DismDriverStagePolicy.SameDetails(actual, detail, architecture) Then matching.Add(item.PublishedName)
             Next

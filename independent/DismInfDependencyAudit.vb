@@ -143,6 +143,46 @@ Namespace IndependentDismGui
             Return segments
         End Function
 
+        ' File-list lines are keyless, with destination as field 1 and
+        ' optional renamed source as field 2. These references remain advisory
+        ' until complete DDInstall/OS-decoration applicability is available.
+        Private Shared Sub InspectCopyReference(handle As IntPtr, names As HashSet(Of String), files As Dictionary(Of String, String()), entry As String, advisory As HashSet(Of String), seenLists As HashSet(Of String), cancellation As CancellationToken)
+            If entry.StartsWith("@", StringComparison.Ordinal) Then
+                Dim source = entry.Substring(1)
+                If Not files.ContainsKey(source) Then
+                    advisory.Add("CopyFiles unmapped: " & entry)
+                Else
+                    advisory.Add("CopyFiles mapped: " & source)
+                End If
+                Return
+            End If
+            advisory.Add("CopyFiles: " & entry)
+            If Not seenLists.Add(entry) Then Return
+            If Not names.Contains(entry) Then
+                advisory.Add("CopyFiles section unresolved: " & entry)
+                Return
+            End If
+            Dim count = SetupGetLineCountW(handle, entry)
+            If count < 0 OrElse count > 50000 Then Throw New IOException("Invalid CopyFiles section: " & entry)
+            For i As Integer = 0 To count - 1
+                cancellation.ThrowIfCancellationRequested()
+                Dim context As InfContext
+                If Not SetupGetLineByIndexW(handle, entry, CUInt(i), context) Then Throw New Win32Exception(Marshal.GetLastWin32Error(), "Cannot read CopyFiles list.")
+                Dim valuesList = Values(context)
+                Dim destination = At(valuesList, 0)
+                Dim source = At(valuesList, 1)
+                If source.Length = 0 Then source = destination
+                If source.Length = 0 Then
+                    advisory.Add("CopyFiles empty source: " & entry)
+                ElseIf Not files.ContainsKey(source) Then
+                    advisory.Add("CopyFiles unmapped: " & source & " (" & entry & ")")
+                Else
+                    advisory.Add("CopyFiles mapped: " & source & " (" & entry & ")")
+                End If
+                If advisory.Count > 10000 Then Throw New IOException("INF advisory limit exceeded.")
+            Next
+        End Sub
+
         Private Shared Function RelativeSource(fileName As String, diskPath As String, subdirectory As String) As String
             Dim leaf = Parts(fileName, False)
             If leaf.Length <> 1 Then Throw New IOException("Expected a source filename: " & fileName)
@@ -185,6 +225,7 @@ Namespace IndependentDismGui
                 ' Report references across sections; applicability is not proven.
                 ' Never use an advisory to authorize an external dependency.
                 Dim total As Integer = 0
+                Dim seenLists As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
                 For Each section In names
                     For Each directive In New String() {"CopyFiles", "CopyINF", "Include", "Needs"}
                         cancellation.ThrowIfCancellationRequested()
@@ -196,8 +237,14 @@ Namespace IndependentDismGui
                             If total > 50000 Then Throw New IOException("INF reference limit exceeded.")
                             For Each entry In Values(context)
                                 If entry.Length = 0 Then Continue For
-                                If directive = "CopyFiles" AndAlso entry.StartsWith("@", StringComparison.Ordinal) Then
-                                    If Not files.ContainsKey(entry.Substring(1)) Then advisory.Add("CopyFiles unmapped: " & entry)
+                                If directive = "CopyFiles" Then
+                                    InspectCopyReference(handle, names, files, entry, advisory, seenLists, cancellation)
+                                ElseIf directive = "CopyINF" Then
+                                    ' CopyINF can recursively stage an additional package at
+                                    ' import time, bypassing this package's CAT-only projection.
+                                    ' Block even when section applicability is uncertain.
+                                    Dim message = "CopyINF requires independent recursive package verification: " & entry
+                                    If Not problems.Any(Function(problem) String.Equals(problem, message, StringComparison.OrdinalIgnoreCase)) Then problems.Add(message)
                                 Else
                                     advisory.Add(directive & ": " & entry)
                                 End If
