@@ -1,6 +1,7 @@
 Option Strict On
 Imports System
 Imports System.IO
+Imports System.Collections.Generic
 Imports System.Linq
 Imports System.Threading
 Imports IndependentDismGui
@@ -75,7 +76,7 @@ Namespace NativeSmoke
                 Dim original = File.ReadAllText(inf)
                 File.AppendAllLines(inf, New String() {"[ExtraInstall.NTarm64]", "CopyINF=Other.inf"})
                 Dim recursive = DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None)
-                Require(recursive.Problems.Any(Function(item) item.Contains("CopyINF") AndAlso item.Contains("Other.inf")), "potential recursive package import is blocked even across architecture sections")
+                Require(recursive.CopyInfReferences.Contains("Other.inf"), "CopyINF references collected even across architecture sections")
                 rejected = False
                 Try
                     recursive.RequireValid()
@@ -83,6 +84,16 @@ Namespace NativeSmoke
                     rejected = True
                 End Try
                 Require(rejected, "CopyINF cannot authorize another unaudited driver package")
+                recursive.RequireValid(True)
+                Dim ordered = DismCopyInfGraph.Walk(inf, Function(full) If(String.Equals(full, inf, StringComparison.OrdinalIgnoreCase), CType(New String() {"Other.inf", "nested\Child.inf"}, IReadOnlyList(Of String)), CType(If(Path.GetFileName(full) = "Other.inf", New String() {"fixture.inf"}, Array.Empty(Of String)()), IReadOnlyList(Of String))), CancellationToken.None)
+                Require(ordered.Count = 3 AndAlso ordered(2).EndsWith("nested\Child.inf", StringComparison.OrdinalIgnoreCase), "CopyINF graph deduplicates peers and supports descendant paths")
+                rejected = False
+                Try
+                    DismCopyInfGraph.Walk(inf, Function(full) CType(New String() {"..\outside.inf"}, IReadOnlyList(Of String)), CancellationToken.None)
+                Catch ex As IOException
+                    rejected = True
+                End Try
+                Require(rejected, "CopyINF traversal rejected")
                 File.WriteAllText(inf, original)
                 File.AppendAllLines(inf, New String() {"[SourceDisksFiles.amd64]", "unsafe.sys=1,..\escape"})
                 rejected = False

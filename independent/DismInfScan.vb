@@ -200,6 +200,7 @@ Namespace IndependentDismGui
                                              Dim audit As DismCatalogResult = Nothing
                                              Dim packageAudit As DismPackageAuditResult = Nothing
                                              Dim dependencyAudit As DismInfDependencyResult = Nothing
+                                             Dim copyGraph As DismCopyInfGraph = Nothing
                                              Try
                                                  RejectReparseAncestors(New FileInfo(inf).Directory)
                                                  If (File.GetAttributes(inf) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("INF path became a reparse point.")
@@ -233,9 +234,13 @@ Namespace IndependentDismGui
                                                                  decision = New DismInfDecision("Package audit / review", "Selected INF/CAT trust or required package snapshot not established.", False)
                                                              Else
                                                                  dependencyAudit = DismInfDependencyAudit.Inspect(inf, architecture, packageAudit, cancellation, Path.Combine(target, "Windows", "INF"))
-                                                                 dependencyAudit.RequireValid()
+                                                                 dependencyAudit.RequireValid(dependencyAudit.CopyInfReferences.Count > 0)
+                                                                 If dependencyAudit.CopyInfReferences.Count > 0 Then
+                                                                     copyGraph = DismCopyInfGraph.Build(inf, details, packageAudit, dependencyAudit, architecture, Path.Combine(target, "Windows", "INF"), Function(path) ReadInfDetails(session, path), cancellation)
+                                                                     ValidateCopyGraphInventory(session, copyGraph, architecture, inventory, Path.Combine(target, "Windows", "INF"), cancellation)
+                                                                 End If
                                                                  packageLease.CheckFileSet(cancellation)
-                                                                 decision = New DismInfDecision(decision.Status, decision.Reason & " " & dependencyAudit.Summary() & If(packageAudit.UsesProjection, " Mixed OEM folder: only selected-CAT members will be copied to isolation.", ""), True)
+                                                                 decision = New DismInfDecision(decision.Status, decision.Reason & " " & dependencyAudit.Summary() & If(copyGraph IsNot Nothing, " CopyINF: " & If(copyGraph Is Nothing, 0, copyGraph.Nodes.Count) & " reviewed packages.", If(packageAudit.UsesProjection, " Mixed OEM folder: only selected-CAT members will be copied to isolation.", "")), True)
                                                              End If
                                                          End Using
                                                      End If
@@ -244,7 +249,7 @@ Namespace IndependentDismGui
                                              Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is System.ComponentModel.Win32Exception
                                                  decision = New DismInfDecision("Read failed / review", ex.Message, False)
                                              End Try
-                                             candidates.Add(New DismInfCandidate(inf, details, fingerprint, decision, audit, packageAudit, dependencyAudit))
+                                             candidates.Add(New DismInfCandidate(inf, details, fingerprint, decision, audit, packageAudit, dependencyAudit, copyGraph))
                                          Next
                                          cancellation.ThrowIfCancellationRequested()
                                          MatchMount(LoadMountRecords(), current)

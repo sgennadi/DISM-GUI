@@ -49,8 +49,9 @@ Namespace IndependentDismGui
         Public ReadOnly Property CatalogAudit As DismCatalogResult
         Public ReadOnly Property PackageAudit As DismPackageAuditResult
         Public ReadOnly Property DependencyAudit As DismInfDependencyResult
+        Public ReadOnly Property CopyInfGraph As DismCopyInfGraph
 
-        Public Sub New(path As String, details As DismInfDetails, fingerprint As String, decision As DismInfDecision, Optional audit As DismCatalogResult = Nothing, Optional packageAudit As DismPackageAuditResult = Nothing, Optional dependencyAudit As DismInfDependencyResult = Nothing)
+        Public Sub New(path As String, details As DismInfDetails, fingerprint As String, decision As DismInfDecision, Optional audit As DismCatalogResult = Nothing, Optional packageAudit As DismPackageAuditResult = Nothing, Optional dependencyAudit As DismInfDependencyResult = Nothing, Optional copyInfGraph As DismCopyInfGraph = Nothing)
             InfPath = path
             Me.Details = details
             Me.Fingerprint = fingerprint
@@ -58,6 +59,7 @@ Namespace IndependentDismGui
             CatalogAudit = audit
             Me.PackageAudit = packageAudit
             Me.DependencyAudit = dependencyAudit
+            Me.CopyInfGraph = copyInfGraph
         End Sub
     End Class
 

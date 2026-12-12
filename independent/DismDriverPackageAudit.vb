@@ -62,6 +62,12 @@ Namespace IndependentDismGui
             CompareRows(Rows.Where(Function(item) item.Trusted).ToArray(), current)
         End Sub
 
+        Friend Sub RequireTrustedSubset(current As DismPackageAuditResult)
+            If current Is Nothing Then Throw New IOException("Missing isolated package audit.")
+            Dim trusted = current.Rows.Where(Function(item) item.Trusted).ToArray()
+            CompareRows(Rows.Where(Function(item) item.Trusted).ToArray(), New DismPackageAuditResult(trusted, current.CatalogSha256))
+        End Sub
+
         Private Sub CompareRows(expectedRows As IReadOnlyList(Of DismPackageAuditRow), current As DismPackageAuditResult)
             If Not String.Equals(CatalogSha256, current.CatalogSha256, StringComparison.OrdinalIgnoreCase) OrElse expectedRows.Count <> current.Rows.Count Then Throw New IOException("Audited package changed. Audit it again before staging.")
             Dim expected As New Dictionary(Of String, DismPackageAuditRow)(StringComparer.OrdinalIgnoreCase)

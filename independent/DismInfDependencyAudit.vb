@@ -16,22 +16,26 @@ Namespace IndependentDismGui
         Public ReadOnly Property Problems As IReadOnlyList(Of String)
         Public ReadOnly Property Advisory As IReadOnlyList(Of String)
         Public ReadOnly Property TargetFiles As IReadOnlyDictionary(Of String, String)
-        Public Sub New(required As IReadOnlyList(Of String), problems As IReadOnlyList(Of String), advisory As IReadOnlyList(Of String), Optional targetFiles As IReadOnlyDictionary(Of String, String) = Nothing)
+        Public ReadOnly Property CopyInfReferences As IReadOnlyList(Of String)
+        Public Sub New(required As IReadOnlyList(Of String), problems As IReadOnlyList(Of String), advisory As IReadOnlyList(Of String), Optional targetFiles As IReadOnlyDictionary(Of String, String) = Nothing, Optional copyInfReferences As IReadOnlyList(Of String) = Nothing)
             RequiredFiles = required
             Me.Problems = problems
             Me.Advisory = advisory
+            Me.CopyInfReferences = If(copyInfReferences, Array.Empty(Of String)())
             Me.TargetFiles = If(targetFiles, New System.Collections.ObjectModel.ReadOnlyDictionary(Of String, String)(New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)))
         End Sub
-        Public Sub RequireSameTarget(current As DismInfDependencyResult)
+        Public Sub RequireSameTarget(current As DismInfDependencyResult, Optional graphReviewed As Boolean = False)
             If current Is Nothing Then Throw New IOException("Dependency review is missing. Rescan.")
-            current.RequireValid()
+            current.RequireValid(graphReviewed)
+            If Not CopyInfReferences.SequenceEqual(current.CopyInfReferences, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("CopyINF reference set changed. Rescan.")
             If TargetFiles.Count <> current.TargetFiles.Count Then Throw New IOException("Target INF dependency set changed. Rescan.")
             For Each pair In TargetFiles
                 Dim fingerprint As String = Nothing
                 If Not current.TargetFiles.TryGetValue(pair.Key, fingerprint) OrElse Not String.Equals(pair.Value, fingerprint, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Target INF dependency changed: " & pair.Key)
             Next
         End Sub
-        Public Sub RequireValid()
+        Public Sub RequireValid(Optional graphReviewed As Boolean = False)
+            If CopyInfReferences.Count > 0 AndAlso Not graphReviewed Then Throw New IOException("CopyINF references require an independently reviewed package graph.")
             If Problems.Count > 0 Then Throw New IOException("INF source preflight: " & String.Join("; ", Problems.Take(8)) & If(Problems.Count > 8, "; more omitted", ""))
         End Sub
         Public Function Summary() As String
@@ -399,6 +403,7 @@ Namespace IndependentDismGui
                 ' Never use an advisory to authorize an external dependency.
                 Dim total As Integer = 0
                 Dim seenLists As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+                Dim copyReferences As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
                 For Each section In names
                     For Each directive In New String() {"CopyFiles", "CopyINF", "Include", "Needs"}
                         cancellation.ThrowIfCancellationRequested()
@@ -413,11 +418,10 @@ Namespace IndependentDismGui
                                 If directive = "CopyFiles" Then
                                     InspectCopyReference(handle, names, files, entry, advisory, seenLists, cancellation)
                                 ElseIf directive = "CopyINF" Then
-                                    ' CopyINF can recursively stage an additional package at
-                                    ' import time, bypassing this package's CAT-only projection.
-                                    ' Block even when section applicability is uncertain.
-                                    Dim message = "CopyINF requires independent recursive package verification: " & entry
-                                    If Not problems.Any(Function(problem) String.Equals(problem, message, StringComparison.OrdinalIgnoreCase)) Then problems.Add(message)
+                                    Dim segments = Parts(entry, False)
+                                    If segments.Length = 0 OrElse Not String.Equals(Path.GetExtension(entry), ".inf", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Invalid CopyINF relative INF path: " & entry)
+                                    copyReferences.Add(String.Join("\", segments))
+                                    If copyReferences.Count > 128 Then Throw New IOException("CopyINF reference limit exceeded.")
                                 Else
                                     advisory.Add(directive & ": " & entry)
                                 End If
@@ -434,7 +438,7 @@ Namespace IndependentDismGui
                     Dim resolver As New LinkedResolver(targetInfFolder, suffix, cancellation)
                     targetFiles = resolver.Resolve(ReadLinks(handle, names, "source:" & Path.GetFileName(inf), cancellation))
                 End If
-                Return New DismInfDependencyResult(required.AsReadOnly(), problems.AsReadOnly(), advisory.OrderBy(Function(item) item, StringComparer.OrdinalIgnoreCase).ToArray(), targetFiles)
+                Return New DismInfDependencyResult(required.AsReadOnly(), problems.AsReadOnly(), advisory.OrderBy(Function(item) item, StringComparer.OrdinalIgnoreCase).ToArray(), targetFiles, copyReferences.OrderBy(Function(item) item, StringComparer.OrdinalIgnoreCase).ToArray())
             Finally
                 SetupCloseInfFile(handle)
             End Try

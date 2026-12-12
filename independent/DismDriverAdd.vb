@@ -48,8 +48,22 @@ Namespace IndependentDismGui
                 Dim item = group.First()
                 If item.Decision.Eligible AndAlso HasReviewedPackage(item) AndAlso item.Details.Package.SignatureCode = 2 AndAlso Not item.Details.Package.BootCritical Then result.Add(item)
             Next
-            If result.Count > MaxBatch Then result.Clear()
-            Return result.AsReadOnly()
+            Dim unique As New List(Of DismInfCandidate)()
+            Dim used As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+            For Each item In result.OrderByDescending(Function(candidate) If(candidate.CopyInfGraph Is Nothing, 1, candidate.CopyInfGraph.Nodes.Count)).ThenBy(Function(candidate) candidate.InfPath, StringComparer.OrdinalIgnoreCase)
+                If item.CopyInfGraph IsNot Nothing AndAlso item.CopyInfGraph.Nodes.Any(Function(node) node.Details.Package.BootCritical) Then Continue For
+                Dim familyNames = SelectionNames(item)
+                If familyNames.Any(Function(name) used.Contains(name)) Then Continue For
+                unique.Add(item)
+                used.UnionWith(familyNames)
+            Next
+            If unique.Count > MaxBatch Then unique.Clear()
+            Return unique.AsReadOnly()
+        End Function
+
+        Private Shared Function SelectionNames(item As DismInfCandidate) As String()
+            If item.CopyInfGraph Is Nothing Then Return New String() {Path.GetFileName(item.Details.Package.OriginalFile)}
+            Return item.CopyInfGraph.Nodes.Select(Function(node) Path.GetFileName(node.Details.Package.OriginalFile)).ToArray()
         End Function
 
         Private Shared Function HasTrustedCatalog(item As DismInfCandidate) As Boolean
@@ -72,7 +86,10 @@ Namespace IndependentDismGui
             For Each item In selected
                 If item Is Nothing OrElse Not scan.Candidates.Contains(item) OrElse item.Decision Is Nothing OrElse Not item.Decision.Eligible OrElse item.Details Is Nothing OrElse item.Details.Package Is Nothing Then Throw New InvalidOperationException("Selection contains an unverified candidate. Rescan first.")
                 Dim p = item.Details.Package
-                If p.InBox OrElse p.SignatureCode <> 2 OrElse Not HasReviewedPackage(item) OrElse String.IsNullOrWhiteSpace(item.Fingerprint) OrElse Not names.Add(Path.GetFileName(p.OriginalFile)) OrElse Not paths.Add(item.InfPath) Then Throw New InvalidOperationException("Untrusted, incomplete package audit, unsigned, duplicate or ambiguous INF selection. Choose one verified package per original INF name.")
+                If p.InBox OrElse p.SignatureCode <> 2 OrElse Not HasReviewedPackage(item) OrElse String.IsNullOrWhiteSpace(item.Fingerprint) OrElse Not paths.Add(item.InfPath) Then Throw New InvalidOperationException("Untrusted, incomplete package audit, unsigned, duplicate or ambiguous INF selection.")
+                For Each name In SelectionNames(item)
+                    If Not names.Add(name) Then Throw New InvalidOperationException("Overlapping CopyINF or duplicate package selection. Select the parent package only: " & name)
+                Next
             Next
         End Sub
 
@@ -117,7 +134,7 @@ Namespace IndependentDismGui
             guard.Position = 0
             If Not String.Equals(Convert.ToHexString(SHA256.HashData(guard)), item.Fingerprint, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("INF changed after scanning. Rescan the source folder.")
             If item.DependencyAudit Is Nothing Then Throw New IOException("Dependency review is missing. Rescan.")
-            item.DependencyAudit.RequireSameTarget(DismInfDependencyAudit.Inspect(source, scan.Architecture, item.PackageAudit, cancellation, targetInfFolder))
+            item.DependencyAudit.RequireSameTarget(DismInfDependencyAudit.Inspect(source, scan.Architecture, item.PackageAudit, cancellation, targetInfFolder), item.CopyInfGraph IsNot Nothing)
             Dim actual = ReadInfDetails(session, source)
             If Not DismDriverStagePolicy.SameDetails(item.Details, actual, scan.Architecture) Then Throw New IOException("Driver identity or signature status changed. Rescan the source folder.")
             If actual.Package.BootCritical <> item.Details.Package.BootCritical OrElse Not String.Equals(DismCatalogTrust.ResolveCatalog(source, actual.Package.Catalog), DismCatalogTrust.ResolveCatalog(source, item.Details.Package.Catalog), StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Catalog identity or boot-critical state changed. Rescan.")
@@ -144,6 +161,63 @@ Namespace IndependentDismGui
             If Overlaps(destination, scan.Folder) OrElse Overlaps(destination, mount.MountPath) OrElse Overlaps(destination, mount.ImagePath) Then Throw New IOException("Isolation directory overlaps source or mounted image.")
             RejectReparseAncestors(New DirectoryInfo(Path.GetDirectoryName(destination)))
             Return lease.CreateProjection(destination, cancellation)
+        End Function
+
+        Private Shared Function FindExactCopyNode(session As UInteger, node As DismCopyInfNode, architecture As UInteger, packages As IReadOnlyList(Of DismDriverRecord), targetInfFolder As String) As DismDriverRecord
+            Dim matches As New List(Of DismDriverRecord)()
+            For Each candidate In packages
+                If candidate.InBox OrElse Not DismDriverComparison.SameOriginal(node.Details.Package, candidate) OrElse Not DismDriverComparison.SameText(node.Details.Package.Version, candidate.Version) Then Continue For
+                Dim detail = ReadInfDetails(session, candidate.PublishedName)
+                If Not DismDriverStagePolicy.SameDetails(node.Details, detail, architecture) Then Continue For
+                Dim name = candidate.PublishedName
+                If Not String.Equals(name, Path.GetFileName(name), StringComparison.OrdinalIgnoreCase) OrElse Not String.Equals(Path.GetExtension(name), ".inf", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Invalid published INF name.")
+                Dim full = Path.Combine(targetInfFolder, name)
+                DismCatalogTrust.RejectLinks(full)
+                If String.Equals(FingerprintInf(full), node.InfSha256, StringComparison.OrdinalIgnoreCase) Then matches.Add(candidate)
+            Next
+            If matches.Count > 1 Then Throw New IOException("Ambiguous installed CopyINF package: " & node.RelativeInf)
+            Return If(matches.Count = 1, matches(0), Nothing)
+        End Function
+
+        Private Shared Sub ValidateCopyGraphInventory(session As UInteger, graph As DismCopyInfGraph, architecture As UInteger, inventory As IReadOnlyList(Of DismDriverRecord), targetInfFolder As String, cancellation As CancellationToken)
+            For Each node In graph.Nodes.Skip(1)
+                cancellation.ThrowIfCancellationRequested()
+                Dim related = inventory.Where(Function(item) DismDriverComparison.SameOriginal(node.Details.Package, item)).Select(Function(item) ReadInfDetails(session, item.PublishedName)).ToArray()
+                Dim decision = DismDriverComparison.Evaluate(node.Details, architecture, related)
+                If Not decision.Eligible Then
+                    If decision.Status <> "Same date/version" OrElse FindExactCopyNode(session, node, architecture, inventory, targetInfFolder) Is Nothing Then Throw New IOException("CopyINF dependency requires review: " & node.RelativeInf & ": " & decision.Reason)
+                End If
+            Next
+        End Sub
+
+        Private Shared Function ReadReviewedCopyGraph(session As UInteger, item As DismInfCandidate, source As String, lease As DismPackageAuditLease, actual As DismInfDetails, architecture As UInteger, targetInfFolder As String, inventory As IReadOnlyList(Of DismDriverRecord), cancellation As CancellationToken) As DismCopyInfGraph
+            Dim dependencies = DismInfDependencyAudit.Inspect(source, architecture, lease.Result, cancellation, targetInfFolder)
+            item.DependencyAudit.RequireSameTarget(dependencies, True)
+            Dim graph = DismCopyInfGraph.Build(source, actual, lease.Result, dependencies, architecture, targetInfFolder, Function(path) ReadInfDetails(session, path), cancellation)
+            item.CopyInfGraph.RequireUnchanged(graph, architecture)
+            ValidateCopyGraphInventory(session, graph, architecture, inventory, targetInfFolder, cancellation)
+            lease.CheckFileSet(cancellation)
+            Return graph
+        End Function
+
+        Private Shared Function VerifyStagedCopyGraph(session As UInteger, graph As DismCopyInfGraph, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord), targetInfFolder As String) As String
+            Dim previous As New HashSet(Of String)(before.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
+            Dim after = LoadDriverPackages(session)
+            Dim afterNames As New HashSet(Of String)(after.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
+            If before.Any(Function(item) Not item.InBox AndAlso Not afterNames.Contains(item.PublishedName)) Then Throw New IOException("An existing third-party package disappeared.")
+            Dim confirmed As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+            Dim primary As String = ""
+            For i As Integer = 0 To graph.Nodes.Count - 1
+                Dim node = graph.Nodes(i)
+                Dim match = FindExactCopyNode(session, node, architecture, after, targetInfFolder)
+                If match Is Nothing OrElse Not confirmed.Add(match.PublishedName) Then Throw New IOException("CopyINF package was not confirmed in mounted inventory: " & node.RelativeInf)
+                If i = 0 Then
+                    If previous.Contains(match.PublishedName) Then Throw New IOException("Primary CopyINF package was not newly published.")
+                    primary = match.PublishedName
+                End If
+            Next
+            If after.Any(Function(item) Not item.InBox AndAlso Not previous.Contains(item.PublishedName) AndAlso Not confirmed.Contains(item.PublishedName)) Then Throw New IOException("DISM added an unexpected package outside the reviewed CopyINF graph.")
+            Return primary
         End Function
 
         Private Shared Function VerifyStagedDriver(session As UInteger, actual As DismInfDetails, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord)) As String
@@ -184,7 +258,8 @@ Namespace IndependentDismGui
                                              cancellation.ThrowIfCancellationRequested()
                                              Dim source = ResolveStagePath(scan, item, current)
                                              Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
-                                                 ValidateStageCandidate(session, scan, item, source, guard, initial, cancellation, targetInfFolder)
+                                                 Dim actual = ValidateStageCandidate(session, scan, item, source, guard, initial, cancellation, targetInfFolder)
+                                                 If item.CopyInfGraph IsNot Nothing Then ReadReviewedCopyGraph(session, item, source, lease, actual, scan.Architecture, targetInfFolder, initial, cancellation)
                                                  lease.CheckFileSet(cancellation)
                                              End Using
                                          Next
@@ -199,6 +274,32 @@ Namespace IndependentDismGui
                                                  Dim published As String = ""
                                                  Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
                                                      Dim actual = ValidateStageCandidate(session, scan, item, source, guard, installed, cancellation, targetInfFolder)
+                                                     If item.CopyInfGraph IsNot Nothing Then
+                                                         Dim graph = ReadReviewedCopyGraph(session, item, source, lease, actual, scan.Architecture, targetInfFolder, installed, cancellation)
+                                                         Dim destination = LocalPath(Path.Combine(Path.GetTempPath(), "DISM-GUI-CopyINF-" & Guid.NewGuid().ToString("N")))
+                                                         If Overlaps(destination, scan.Folder) OrElse Overlaps(destination, current.MountPath) OrElse Overlaps(destination, current.ImagePath) Then Throw New IOException("CopyINF isolation overlaps source or image.")
+                                                         RejectReparseAncestors(New DirectoryInfo(Path.GetDirectoryName(destination)))
+                                                         Using projection = DismCopyInfProjection.Create(source, destination, graph, cancellation)
+                                                             Dim copyDetails = ReadInfDetails(session, projection.InfPath)
+                                                             Using copyLease = DismDriverPackageAudit.OpenAudit(projection.InfPath, copyDetails.Package.Catalog, cancellation)
+                                                                 Dim copyDependencies = DismInfDependencyAudit.Inspect(projection.InfPath, scan.Architecture, copyLease.Result, cancellation, targetInfFolder)
+                                                                 Dim copyGraph = DismCopyInfGraph.Build(projection.InfPath, copyDetails, copyLease.Result, copyDependencies, scan.Architecture, targetInfFolder, Function(path) ReadInfDetails(session, path), cancellation)
+                                                                 graph.RequireUnchanged(copyGraph, scan.Architecture, True)
+                                                                 copyLease.CheckFileSet(cancellation)
+                                                                 projection.CheckFileSet(cancellation)
+                                                                 lease.CheckFileSet(cancellation)
+                                                                 cancellation.ThrowIfCancellationRequested()
+                                                                 attempted = True
+                                                                 Dim hr = DismAddDriver(session, projection.InfPath, 0)
+                                                                 Check(hr, "DismAddDriver (CopyINF)")
+                                                                 If hr <> 0 Then Throw New IOException("Unexpected DISM result for CopyINF graph. Inspect the mounted image.")
+                                                                 published = VerifyStagedCopyGraph(session, graph, scan.Architecture, installed, targetInfFolder)
+                                                                 MatchMount(LoadMountRecords(), current)
+                                                                 lease.CheckFileSet(CancellationToken.None)
+                                                                 projection.CheckFileSet(CancellationToken.None)
+                                                             End Using
+                                                         End Using
+                                                     Else
                                                      Using isolated = OpenStageProjection(lease, scan, current, cancellation)
                                                          Dim stageSource = If(isolated Is Nothing, source, isolated.InfPath)
                                                          If isolated IsNot Nothing Then
@@ -218,8 +319,9 @@ Namespace IndependentDismGui
                                                          lease.CheckFileSet(CancellationToken.None)
                                                          If isolated IsNot Nothing Then isolated.CheckFileSet(CancellationToken.None)
                                                      End Using
+                                                     End If
                                                  End Using
-                                                 rows.Add(New DismDriverStageRow(item.InfPath, published, "Staged", "New package confirmed in mounted inventory; not committed."))
+                                                 rows.Add(New DismDriverStageRow(item.InfPath, published, "Staged", If(item.CopyInfGraph Is Nothing, "New package confirmed in mounted inventory; not committed.", "CopyINF graph confirmed: " & item.CopyInfGraph.Nodes.Count & " packages; not committed.")))
                                              Catch ex As OperationCanceledException When Not attempted
                                                  Exit For
                                              Catch ex As Exception
