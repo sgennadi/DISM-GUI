@@ -73,13 +73,9 @@ Namespace NativeSmoke
                 Require(rejected, "changed member digest blocks reviewed package")
                 Dim other = Path.Combine(root, "other.inf")
                 File.Copy(inf, other)
+                Dim mixed = DismDriverPackageAudit.Audit(inf, cat, CancellationToken.None)
+                Require(mixed.UsesProjection AndAlso Not mixed.MatchesIdentity("fixture.inf", Digest(inf), Digest(cat)), "mixed folder cannot authorize an INF with malformed CAT")
                 Dim blocked As Boolean = False
-                Try
-                    DismDriverPackageAudit.Audit(inf, cat, CancellationToken.None)
-                Catch ex As IOException
-                    blocked = True
-                End Try
-                Require(blocked, "package audit refuses ambiguous multi-INF folders")
                 File.Delete(other)
                 Using cancelled As New CancellationTokenSource()
                     cancelled.Cancel()
@@ -132,6 +128,24 @@ Namespace NativeSmoke
                     File.WriteAllBytes(extra, New Byte() {42, 17, 200, 99, 1})
                     Dim additional = DismDriverPackageAudit.Audit(inf, cat, CancellationToken.None)
                     Require(Not additional.AllPresentFilesTrusted AndAlso Not additional.Rows.Single(Function(item) item.RelativePath = Path.GetFileName(extra)).Trusted, "unlisted package payload rejected by valid CAT")
+                    Dim otherCat = Path.Combine(root, "unrelated-test.cat")
+                    Dim otherInf = Path.Combine(root, "unrelated-test.inf")
+                    File.WriteAllBytes(otherCat, New Byte() {1, 7, 3})
+                    File.WriteAllText(otherInf, "[Version]" & Environment.NewLine & "Signature=""$Windows NT$""")
+                    Dim isolatedRoot = Path.Combine(Path.GetTempPath(), "driver-isolation-test-" & Guid.NewGuid().ToString("N"))
+                    Using lease = DismDriverPackageAudit.OpenAudit(inf, cat, CancellationToken.None)
+                        Require(lease.Result.UsesProjection AndAlso lease.Result.MatchesIdentity(Path.GetFileName(inf), Digest(inf), Digest(cat)), "mixed OEM folder retains trust of selected INF")
+                        Using isolated = lease.CreateProjection(isolatedRoot, CancellationToken.None)
+                            Require(Directory.GetFiles(isolatedRoot, "*", SearchOption.AllDirectories).Length = 2, "isolation copies only selected INF and CAT")
+                            Require(Digest(isolated.InfPath) = Digest(inf) AndAlso Digest(isolated.CatalogPath) = Digest(cat), "isolated files match audited bytes")
+                            Require(Not File.Exists(Path.Combine(isolatedRoot, Path.GetFileName(otherCat))) AndAlso Not File.Exists(Path.Combine(isolatedRoot, Path.GetFileName(otherInf))) AndAlso Not File.Exists(Path.Combine(isolatedRoot, Path.GetFileName(extra))), "unrelated CAT, INF and payload excluded")
+                            isolated.CheckFileSet(CancellationToken.None)
+                        End Using
+                        Require(Not Directory.Exists(isolatedRoot), "isolated staging directory removed on disposal")
+                    End Using
+                    Require(File.Exists(otherCat) AndAlso File.Exists(otherInf) AndAlso File.Exists(extra), "source files remain unchanged")
+                    File.Delete(otherCat)
+                    File.Delete(otherInf)
                     File.Delete(extra)
                     File.SetAttributes(inf, FileAttributes.Normal)
                     Using stream As New FileStream(inf, FileMode.Append, FileAccess.Write, FileShare.None)

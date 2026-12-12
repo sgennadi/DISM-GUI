@@ -136,6 +136,14 @@ Namespace IndependentDismGui
             Return actual
         End Function
 
+        Private Shared Function OpenStageProjection(lease As DismPackageAuditLease, scan As DismInfScanResult, mount As DismMountRecord, cancellation As CancellationToken) As DismPackageProjection
+            If Not lease.Result.UsesProjection Then Return Nothing
+            Dim destination = LocalPath(Path.Combine(Path.GetTempPath(), "DISM-GUI-Driver-" & Guid.NewGuid().ToString("N")))
+            If Overlaps(destination, scan.Folder) OrElse Overlaps(destination, mount.MountPath) OrElse Overlaps(destination, mount.ImagePath) Then Throw New IOException("Isolation directory overlaps source or mounted image.")
+            RejectReparseAncestors(New DirectoryInfo(Path.GetDirectoryName(destination)))
+            Return lease.CreateProjection(destination, cancellation)
+        End Function
+
         Private Shared Function VerifyStagedDriver(session As UInteger, actual As DismInfDetails, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord)) As String
             Dim previous As New HashSet(Of String)(before.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
             Dim after = LoadDriverPackages(session)
@@ -181,19 +189,29 @@ Namespace IndependentDismGui
                                                  MatchMount(LoadMountRecords(), current)
                                                  Dim source = ResolveStagePath(scan, item, current)
                                                  Dim installed = LoadDriverPackages(session)
+                                                 Dim published As String = ""
                                                  Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
                                                      Dim actual = ValidateStageCandidate(session, scan, item, source, guard, installed, cancellation)
-                                                     lease.CheckFileSet(cancellation)
-                                                     cancellation.ThrowIfCancellationRequested()
-                                                     attempted = True
-                                                     Dim hr = DismAddDriver(session, source, 0)
-                                                     Check(hr, "DismAddDriver")
-                                                     lease.CheckFileSet(CancellationToken.None)
-                                                     If hr <> 0 Then Throw New IOException("Unexpected DISM result 0x" & hr.ToString("X8", CultureInfo.InvariantCulture) & ". Inspect the mounted image.")
-                                                     Dim published = VerifyStagedDriver(session, actual, scan.Architecture, installed)
-                                                     MatchMount(LoadMountRecords(), current)
-                                                     rows.Add(New DismDriverStageRow(item.InfPath, published, "Staged", "New package confirmed in mounted inventory; not committed."))
+                                                     Using isolated = OpenStageProjection(lease, scan, current, cancellation)
+                                                         Dim stageSource = If(isolated Is Nothing, source, isolated.InfPath)
+                                                         If isolated IsNot Nothing Then
+                                                             Dim copyDetails = ReadInfDetails(session, stageSource)
+                                                             If Not DismDriverStagePolicy.SameDetails(actual, copyDetails, scan.Architecture) OrElse actual.Package.BootCritical <> copyDetails.Package.BootCritical OrElse Not EqualPath(DismCatalogTrust.ResolveCatalog(stageSource, copyDetails.Package.Catalog), isolated.CatalogPath) Then Throw New IOException("Isolated INF metadata or CAT identity changed.")
+                                                             isolated.CheckFileSet(cancellation)
+                                                         End If
+                                                         lease.CheckFileSet(cancellation)
+                                                         cancellation.ThrowIfCancellationRequested()
+                                                         attempted = True
+                                                         Dim hr = DismAddDriver(session, stageSource, 0)
+                                                         Check(hr, "DismAddDriver")
+                                                         If hr <> 0 Then Throw New IOException("Unexpected DISM result 0x" & hr.ToString("X8", CultureInfo.InvariantCulture) & ". Inspect the mounted image.")
+                                                         published = VerifyStagedDriver(session, actual, scan.Architecture, installed)
+                                                         MatchMount(LoadMountRecords(), current)
+                                                         lease.CheckFileSet(CancellationToken.None)
+                                                         If isolated IsNot Nothing Then isolated.CheckFileSet(CancellationToken.None)
+                                                     End Using
                                                  End Using
+                                                 rows.Add(New DismDriverStageRow(item.InfPath, published, "Staged", "New package confirmed in mounted inventory; not committed."))
                                              Catch ex As OperationCanceledException When Not attempted
                                                  Exit For
                                              Catch ex As Exception

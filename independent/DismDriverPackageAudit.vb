@@ -4,6 +4,8 @@ Imports System.Collections.Generic
 Imports System.IO
 Imports System.Linq
 Imports System.Security.Cryptography
+Imports System.Security.AccessControl
+Imports System.Security.Principal
 Imports System.Text
 Imports System.Threading
 
@@ -25,19 +27,21 @@ Namespace IndependentDismGui
         Public ReadOnly Property Rows As IReadOnlyList(Of DismPackageAuditRow)
         Public ReadOnly Property CatalogSha256 As String
         Public ReadOnly Property AllPresentFilesTrusted As Boolean
-        Public Sub New(rows As IReadOnlyList(Of DismPackageAuditRow), catalogSha256 As String)
+        Public ReadOnly Property UsesProjection As Boolean
+        Public Sub New(rows As IReadOnlyList(Of DismPackageAuditRow), catalogSha256 As String, Optional usesProjection As Boolean = False)
             Me.Rows = rows
             Me.CatalogSha256 = catalogSha256
+            Me.UsesProjection = usesProjection
             AllPresentFilesTrusted = rows.Count > 0 AndAlso rows.All(Function(item) item.Trusted)
         End Sub
         Public Function MatchesIdentity(infName As String, infSha256 As String, catSha256 As String) As Boolean
-            If Not AllPresentFilesTrusted OrElse Not IsDigest(CatalogSha256) OrElse Not IsDigest(infSha256) OrElse Not IsDigest(catSha256) OrElse Not String.Equals(CatalogSha256, catSha256, StringComparison.OrdinalIgnoreCase) Then Return False
+            If Not (AllPresentFilesTrusted OrElse UsesProjection) OrElse Not IsDigest(CatalogSha256) OrElse Not IsDigest(infSha256) OrElse Not IsDigest(catSha256) OrElse Not String.Equals(CatalogSha256, catSha256, StringComparison.OrdinalIgnoreCase) Then Return False
             Dim paths As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
             Dim found As Boolean = False
             For Each item In Rows
                 If String.IsNullOrWhiteSpace(item.RelativePath) OrElse Not IsDigest(item.Sha256) OrElse Not paths.Add(item.RelativePath) Then Return False
                 If String.Equals(item.RelativePath, infName, StringComparison.OrdinalIgnoreCase) Then
-                    found = String.Equals(item.Sha256, infSha256, StringComparison.OrdinalIgnoreCase)
+                    found = item.Trusted AndAlso String.Equals(item.Sha256, infSha256, StringComparison.OrdinalIgnoreCase)
                 End If
             Next
             Return found
@@ -48,15 +52,25 @@ Namespace IndependentDismGui
         End Function
 
         Public Sub RequireUnchanged(current As DismPackageAuditResult)
-            If Not AllPresentFilesTrusted OrElse current Is Nothing OrElse Not current.AllPresentFilesTrusted Then Throw New IOException("Package audit did not establish trust for every present file.")
-            If Not String.Equals(CatalogSha256, current.CatalogSha256, StringComparison.OrdinalIgnoreCase) OrElse Rows.Count <> current.Rows.Count Then Throw New IOException("Audited package changed. Audit it again before staging.")
-            Dim expected As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
-            For Each item In Rows
-                If String.IsNullOrWhiteSpace(item.RelativePath) OrElse String.IsNullOrEmpty(item.Sha256) OrElse Not expected.TryAdd(item.RelativePath, item.Sha256) Then Throw New InvalidDataException("Invalid package audit snapshot.")
+            If Not (AllPresentFilesTrusted OrElse UsesProjection) OrElse current Is Nothing OrElse Not (current.AllPresentFilesTrusted OrElse current.UsesProjection) Then Throw New IOException("Package audit did not establish trust.")
+            If UsesProjection <> current.UsesProjection Then Throw New IOException("Package layout changed. Rescan.")
+            CompareRows(Rows, current)
+        End Sub
+
+        Friend Sub RequireProjection(current As DismPackageAuditResult)
+            If Not UsesProjection OrElse current Is Nothing OrElse Not current.AllPresentFilesTrusted Then Throw New IOException("Isolated package contains an unverified file.")
+            CompareRows(Rows.Where(Function(item) item.Trusted).ToArray(), current)
+        End Sub
+
+        Private Sub CompareRows(expectedRows As IReadOnlyList(Of DismPackageAuditRow), current As DismPackageAuditResult)
+            If Not String.Equals(CatalogSha256, current.CatalogSha256, StringComparison.OrdinalIgnoreCase) OrElse expectedRows.Count <> current.Rows.Count Then Throw New IOException("Audited package changed. Audit it again before staging.")
+            Dim expected As New Dictionary(Of String, DismPackageAuditRow)(StringComparer.OrdinalIgnoreCase)
+            For Each item In expectedRows
+                If String.IsNullOrWhiteSpace(item.RelativePath) OrElse Not IsDigest(item.Sha256) OrElse Not expected.TryAdd(item.RelativePath, item) Then Throw New InvalidDataException("Invalid package audit snapshot.")
             Next
             For Each item In current.Rows
-                Dim digest As String = Nothing
-                If Not expected.TryGetValue(item.RelativePath, digest) OrElse Not String.Equals(digest, item.Sha256, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Audited package member changed: " & item.RelativePath)
+                Dim prior As DismPackageAuditRow = Nothing
+                If Not expected.TryGetValue(item.RelativePath, prior) OrElse prior.Trusted <> item.Trusted OrElse Not String.Equals(prior.Sha256, item.Sha256, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Audited package member changed: " & item.RelativePath)
                 expected.Remove(item.RelativePath)
             Next
             If expected.Count <> 0 Then Throw New IOException("Audited package files are missing.")
@@ -72,20 +86,89 @@ Namespace IndependentDismGui
         Private ReadOnly root As String
         Private ReadOnly files As String()
         Private ReadOnly guards As List(Of FileStream)
+        Private ReadOnly infPath As String
+        Private ReadOnly catPath As String
         Private closed As Boolean
         Public ReadOnly Property Result As DismPackageAuditResult
 
-        Friend Sub New(root As String, files As String(), guards As List(Of FileStream), result As DismPackageAuditResult)
+        Friend Sub New(root As String, files As String(), guards As List(Of FileStream), result As DismPackageAuditResult, infPath As String, catPath As String)
             Me.root = root
             Me.files = files
             Me.guards = guards
             Me.Result = result
+            Me.infPath = infPath
+            Me.catPath = catPath
         End Sub
 
         Public Sub CheckFileSet(cancellation As CancellationToken)
             If closed Then Throw New ObjectDisposedException(NameOf(DismPackageAuditLease))
             If Not DismDriverPackageAudit.CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package file set changed after audit.")
         End Sub
+
+        ' Copy only files authenticated by the selected CAT, never use trust
+        ' from a different catalog to authorize payloads for this INF.
+        Friend Function CreateProjection(destination As String, cancellation As CancellationToken) As DismPackageProjection
+            CheckFileSet(cancellation)
+            Dim infRow = Result.Rows.SingleOrDefault(Function(item) String.Equals(item.RelativePath, Path.GetFileName(infPath), StringComparison.OrdinalIgnoreCase))
+            If Not Result.UsesProjection OrElse infRow Is Nothing OrElse Not Result.MatchesIdentity(Path.GetFileName(infPath), infRow.Sha256, Result.CatalogSha256) Then Throw New IOException("Selected INF is not trusted by its catalog.")
+            Dim target = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination))
+            Dim parent = New DirectoryInfo(Path.GetDirectoryName(target))
+            Dim drive As New DriveInfo(Path.GetPathRoot(target))
+            If drive.DriveType <> DriveType.Fixed OrElse target.StartsWith("\\", StringComparison.Ordinal) Then Throw New IOException("Driver isolation requires a local fixed drive.")
+            Dim ancestor = parent
+            While ancestor IsNot Nothing
+                If (ancestor.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Reparse point in isolation path.")
+                ancestor = ancestor.Parent
+            End While
+            If String.Equals(target, root, StringComparison.OrdinalIgnoreCase) OrElse target.StartsWith(Path.TrimEndingDirectorySeparator(root) & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) OrElse root.StartsWith(target & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Isolation directory overlaps source.")
+            If Directory.Exists(target) OrElse File.Exists(target) Then Throw New IOException("Isolation directory already exists.")
+            Dim security As New DirectorySecurity()
+            security.SetAccessRuleProtection(True, False)
+            Using identity = WindowsIdentity.GetCurrent()
+                For Each sid In New SecurityIdentifier() {identity.User, New SecurityIdentifier(WellKnownSidType.LocalSystemSid, Nothing), New SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, Nothing)}
+                    security.AddAccessRule(New FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit Or InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+                Next
+            End Using
+            FileSystemAclExtensions.CreateDirectory(security, target)
+            Dim copyLease As DismPackageAuditLease = Nothing
+            Dim transferred As Boolean = False
+            Try
+                If (File.GetAttributes(target) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Isolation directory is a reparse point.")
+                Dim include As New HashSet(Of String)(Result.Rows.Where(Function(item) item.Trusted).Select(Function(item) item.RelativePath), StringComparer.OrdinalIgnoreCase)
+                Dim buffer(1048575) As Byte
+                For i As Integer = 0 To files.Length - 1
+                    cancellation.ThrowIfCancellationRequested()
+                    Dim relative = Path.GetRelativePath(root, files(i))
+                    If Not String.Equals(files(i), catPath, StringComparison.OrdinalIgnoreCase) AndAlso Not include.Contains(relative) Then Continue For
+                    Dim outputPath = Path.GetFullPath(Path.Combine(target, relative))
+                    If Not outputPath.StartsWith(target & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Invalid isolated package path.")
+                    Directory.CreateDirectory(Path.GetDirectoryName(outputPath))
+                    guards(i).Position = 0
+                    Using output As New FileStream(outputPath, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                        Do
+                            cancellation.ThrowIfCancellationRequested()
+                            Dim count = guards(i).Read(buffer, 0, buffer.Length)
+                            If count = 0 Then Exit Do
+                            output.Write(buffer, 0, count)
+                        Loop
+                    End Using
+                Next
+                Dim copiedInf = Path.Combine(target, Path.GetFileName(infPath))
+                Dim copiedCat = Path.Combine(target, Path.GetFileName(catPath))
+                copyLease = DismDriverPackageAudit.OpenAudit(copiedInf, copiedCat, cancellation)
+                Result.RequireProjection(copyLease.Result)
+                CheckFileSet(cancellation)
+                copyLease.CheckFileSet(cancellation)
+                Dim isolated As New DismPackageProjection(target, copiedInf, copiedCat, copyLease)
+                transferred = True
+                Return isolated
+            Finally
+                If Not transferred Then
+                    If copyLease IsNot Nothing Then copyLease.Dispose()
+                    DismPackageProjection.RemoveDirectory(target)
+                End If
+            End Try
+        End Function
 
         Public Sub Dispose() Implements IDisposable.Dispose
             If closed Then Return
@@ -97,7 +180,42 @@ Namespace IndependentDismGui
         End Sub
     End Class
 
-    ' Audits actual files in an isolated, single-INF source directory.
+    Friend NotInheritable Class DismPackageProjection
+        Implements IDisposable
+
+        Private ReadOnly root As String
+        Private ReadOnly lease As DismPackageAuditLease
+        Private closed As Boolean
+        Public ReadOnly Property InfPath As String
+        Public ReadOnly Property CatalogPath As String
+
+        Friend Sub New(root As String, infPath As String, catalogPath As String, lease As DismPackageAuditLease)
+            Me.root = root
+            Me.InfPath = infPath
+            Me.CatalogPath = catalogPath
+            Me.lease = lease
+        End Sub
+
+        Public Sub CheckFileSet(cancellation As CancellationToken)
+            lease.CheckFileSet(cancellation)
+        End Sub
+
+        Friend Shared Sub RemoveDirectory(path As String)
+            If Not Directory.Exists(path) Then Return
+            If (File.GetAttributes(path) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Refusing to clean a replaced isolation directory: " & path)
+            Directory.Delete(path, True)
+        End Sub
+
+        Public Sub Dispose() Implements IDisposable.Dispose
+            If closed Then Return
+            closed = True
+            lease.Dispose()
+            RemoveDirectory(root)
+        End Sub
+    End Class
+
+    ' Audits actual files against the selected catalog. For mixed INF/CAT
+    ' layouts, only individually authenticated members enter the private copy.
     ' Does not establish completeness of INF dependencies or kernel policy.
     Friend NotInheritable Class DismDriverPackageAudit
         Private Const MaxFiles As Integer = 2048
@@ -149,8 +267,7 @@ Namespace IndependentDismGui
             DismCatalogTrust.RejectLinks(source)
             DismCatalogTrust.RejectLinks(cat)
             Dim files = CollectFiles(root, cancellation)
-            If files.Where(Function(file) String.Equals(Path.GetExtension(file), ".inf", StringComparison.OrdinalIgnoreCase)).Count() <> 1 Then Throw New IOException("Select a separate package directory containing exactly one INF.")
-            If files.Where(Function(file) String.Equals(Path.GetExtension(file), ".cat", StringComparison.OrdinalIgnoreCase)).Count() <> 1 Then Throw New IOException("Select a separate package directory containing exactly one CAT.")
+            Dim mixed = files.Where(Function(entry) String.Equals(Path.GetExtension(entry), ".inf", StringComparison.OrdinalIgnoreCase)).Count() > 1 OrElse files.Where(Function(entry) String.Equals(Path.GetExtension(entry), ".cat", StringComparison.OrdinalIgnoreCase)).Count() > 1
             If Not files.Contains(source, StringComparer.OrdinalIgnoreCase) OrElse Not files.Contains(cat, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("INF or CAT is missing from the package directory.")
             Dim guards As New List(Of FileStream)()
             Dim transferred As Boolean = False
@@ -186,7 +303,7 @@ Namespace IndependentDismGui
                 If Not CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package directory changed during audit. Retry after stopping source modifications.")
                 guards(catalogIndex).Position = 0
                 If Not String.Equals(Convert.ToHexString(SHA256.HashData(guards(catalogIndex))), catHash, StringComparison.Ordinal) Then Throw New IOException("Catalog changed during audit.")
-                Dim lease As New DismPackageAuditLease(root, files, guards, New DismPackageAuditResult(rows.AsReadOnly(), catHash))
+                Dim lease As New DismPackageAuditLease(root, files, guards, New DismPackageAuditResult(rows.AsReadOnly(), catHash, mixed), source, cat)
                 transferred = True
                 Return lease
             Finally

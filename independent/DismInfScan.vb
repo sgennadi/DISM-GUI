@@ -227,7 +227,11 @@ Namespace IndependentDismGui
                                                      If decision.Eligible AndAlso Not audit.Trusted Then decision = New DismInfDecision(audit.Status, audit.Detail, False)
                                                      If decision.Eligible AndAlso (architecture = 9UI OrElse architecture = 12UI) Then
                                                          packageAudit = DismDriverPackageAudit.Audit(inf, details.Package.Catalog, cancellation, progress)
-                                                         If Not packageAudit.MatchesIdentity(Path.GetFileName(inf), fingerprint, audit.CatalogSha256) Then decision = New DismInfDecision("Package audit / review", "Every present package file must be verified by its CAT and match the scanned INF/CAT fingerprints.", False)
+                                                         If Not packageAudit.MatchesIdentity(Path.GetFileName(inf), fingerprint, audit.CatalogSha256) Then
+                                                             decision = New DismInfDecision("Package audit / review", "Selected INF/CAT trust or required package snapshot not established.", False)
+                                                         ElseIf packageAudit.UsesProjection Then
+                                                             decision = New DismInfDecision(decision.Status, decision.Reason & " Mixed OEM folder: only selected-CAT members will be copied to isolation; other files are excluded.", True)
+                                                         End If
                                                      End If
                                                  End If
                                                  If Not String.Equals(FingerprintInf(inf), fingerprint, StringComparison.Ordinal) Then Throw New IOException("The INF changed during inspection.")
