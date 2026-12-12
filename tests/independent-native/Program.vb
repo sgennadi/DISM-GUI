@@ -96,6 +96,10 @@ Namespace NativeSmoke
 
         Sub Main(args As String())
             If WimNativeStreamWorker.TryRun(args) Then Return
+            If args.Length > 0 AndAlso args(0) = "--offline-driver-test" Then
+                DismOfflineDriverTest.Run(args)
+                Return
+            End If
             If args.Length <> 3 Then Throw New ArgumentException("Expected WIM, corrupt copy and first SWM part.")
             Dim image = args(0)
             Dim before = Digest(image)
