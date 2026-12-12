@@ -1,0 +1,104 @@
+Option Strict On
+Imports System
+Imports System.IO
+Imports System.IO.Compression
+Imports System.Security
+Imports System.Security.Cryptography
+Imports System.Text
+Imports System.Text.Json
+Imports System.Threading
+Imports IndependentDismGui
+
+Namespace NativeSmoke
+    Friend Module IndependentUpdateSlotsSmoke
+        Private Sub Require(ok As Boolean, caption As String)
+            If Not ok Then Throw New InvalidOperationException("FAIL: " & caption)
+            Console.WriteLine("PASS: " & caption)
+        End Sub
+
+        Private Function MakeRelease(root As String, publisher As RSA, version As String) As (Archive As String, Manifest As IndependentUpdateManifest)
+            Dim name = "DISM-GUI-Independent-" & version & "-win-x64.zip"
+            Dim archivePath = Path.Combine(root, name)
+            Using zip = ZipFile.Open(archivePath, ZipArchiveMode.Create)
+                Using output = zip.CreateEntry(IndependentUpdateArchive.ExecutableName).Open()
+                    output.WriteByte(42)
+                End Using
+                Using output = zip.CreateEntry("native/x64/libwim-15.dll").Open()
+                    output.WriteByte(17)
+                End Using
+            End Using
+            Dim bytes = File.ReadAllBytes(archivePath)
+            Dim manifest = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(New With {.schema = 1, .product = IndependentUpdateManifest.ProductId, .channel = "stable", .architecture = "x64", .version = version, .asset = name, .bytes = bytes.Length, .sha256 = Convert.ToHexString(SHA256.HashData(bytes))}))
+            Return (archivePath, IndependentUpdateManifest.Verify(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), New Version(1, 0, 0), "x64"))
+        End Function
+
+        Public Sub Run()
+            Dim root = Path.Combine(Path.GetTempPath(), "update-slots-" & Guid.NewGuid().ToString("N"))
+            Dim original = Path.Combine(root, "versions", "x64", "1.0.0")
+            Directory.CreateDirectory(original)
+            Dim oldExe = Path.Combine(original, IndependentUpdateArchive.ExecutableName)
+            File.WriteAllBytes(oldExe, New Byte() {7})
+            Dim current As New Version(1, 0, 0)
+            Try
+                Using journal = IndependentUpdateJournal.Provision(root, "x64", current)
+                End Using
+                Using publisher = RSA.Create(3072)
+                    Dim first = MakeRelease(root, publisher, "1.1.0")
+                    Dim failedSlot As String
+                    Using trial = IndependentUpdateTrial.Prepare(root, first.Manifest, first.Archive, current, CancellationToken.None)
+                        failedSlot = trial.CandidateDirectory
+                        Require(trial.PreviousDirectory = original AndAlso File.ReadAllBytes(oldExe)(0) = 7, "side-by-side trial preserves original executable")
+                        Dim candidateExe = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
+                        Require(File.ReadAllBytes(candidateExe)(0) = 42, "trial contains exact signed release bytes")
+                        Dim blocked As Boolean = False
+                        Try
+                            Using writer As New FileStream(candidateExe, FileMode.Open, FileAccess.Write, FileShare.Read)
+                            End Using
+                        Catch ex As IOException
+                            blocked = True
+                        End Try
+                        Require(blocked, "trial payload is locked against writes")
+                        Dim extra = Path.Combine(failedSlot, "unexpected.dll")
+                        File.WriteAllBytes(extra, New Byte() {1})
+                        blocked = False
+                        Try
+                            trial.ConfirmAfterHealthCheck(CancellationToken.None)
+                        Catch ex As SecurityException
+                            blocked = True
+                        End Try
+                        Require(blocked, "unexpected payload file prevents confirmation")
+                        File.Delete(extra)
+                    End Using
+                    Using journal = IndependentUpdateJournal.Open(root)
+                        Require(journal.State.Pending Is Nothing AndAlso journal.State.Confirmed.Equals(current) AndAlso journal.State.HighWater.Equals(first.Manifest.ReleaseVersion), "unconfirmed trial rolls back and retains replay floor")
+                    End Using
+                    Require(File.ReadAllBytes(oldExe)(0) = 7 AndAlso Directory.Exists(failedSlot), "rollback preserves original and failed slot for diagnosis")
+                    Dim altered = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
+                    File.WriteAllBytes(altered, New Byte() {43})
+                    Dim rejected As Boolean = False
+                    Try
+                        Using lease = IndependentUpdatePayloadLease.Open(first.Manifest, first.Archive, failedSlot, CancellationToken.None)
+                        End Using
+                    Catch ex As SecurityException
+                        rejected = True
+                    End Try
+                    Require(rejected, "same-length modified release file rejected")
+                    Dim second = MakeRelease(root, publisher, "1.2.0")
+                    Using trial = IndependentUpdateTrial.Prepare(root, second.Manifest, second.Archive, current, CancellationToken.None)
+                        trial.ConfirmAfterHealthCheck(CancellationToken.None)
+                    End Using
+                    Using journal = IndependentUpdateJournal.Open(root)
+                        Require(journal.State.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso journal.State.Pending Is Nothing, "successful trial confirms new version slot")
+                        Dim third = MakeRelease(root, publisher, "1.3.0")
+                        journal.BeginTrial(third.Manifest, second.Manifest.ReleaseVersion)
+                    End Using
+                    Dim recovered = IndependentUpdateTrial.RecoverInterrupted(root)
+                    Require(recovered.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso recovered.Pending Is Nothing AndAlso recovered.HighWater.Equals(New Version(1, 3, 0)), "interrupted trial recovers last confirmed version")
+                    Require(File.ReadAllBytes(oldExe)(0) = 7, "all trial transitions preserve earlier release bytes")
+                End Using
+            Finally
+                Directory.Delete(root, True)
+            End Try
+        End Sub
+    End Module
+End Namespace

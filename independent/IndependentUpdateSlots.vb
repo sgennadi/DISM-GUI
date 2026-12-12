@@ -1,0 +1,262 @@
+Option Strict On
+Imports System
+Imports System.Collections.Generic
+Imports System.IO
+Imports System.IO.Compression
+Imports System.Security
+Imports System.Security.Cryptography
+Imports System.Threading
+
+Namespace IndependentDismGui
+    ' The caller must provision a protected NTFS installation root.
+    ' This lease checks the actual extracted bytes and holds file handles.
+    ' It does not execute payloads or establish the trust of the root ACL.
+    Friend NotInheritable Class IndependentUpdatePayloadLease
+        Implements IDisposable
+
+        Private ReadOnly root As String
+        Private ReadOnly expected As Dictionary(Of String, Boolean)
+        Private ReadOnly guards As List(Of FileStream)
+        Private closed As Boolean
+
+        Private Sub New(root As String, expected As Dictionary(Of String, Boolean), guards As List(Of FileStream))
+            Me.root = root
+            Me.expected = expected
+            Me.guards = guards
+        End Sub
+
+        Friend Shared Sub CheckDirectory(folder As DirectoryInfo)
+            While folder IsNot Nothing
+                If (folder.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Reparse point in release slot path.")
+                folder = folder.Parent
+            End While
+        End Sub
+
+        Private Shared Function ReadTree(root As String, cancellation As CancellationToken) As Dictionary(Of String, Boolean)
+            CheckDirectory(New DirectoryInfo(root))
+            Dim pending As New Stack(Of DirectoryInfo)()
+            pending.Push(New DirectoryInfo(root))
+            Dim found As New Dictionary(Of String, Boolean)(StringComparer.Ordinal)
+            While pending.Count > 0
+                cancellation.ThrowIfCancellationRequested()
+                Dim folder = pending.Pop()
+                If (folder.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Reparse point in release payload.")
+                For Each entry In folder.EnumerateFileSystemInfos()
+                    cancellation.ThrowIfCancellationRequested()
+                    If (entry.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Reparse point in release payload.")
+                    Dim relative = Path.GetRelativePath(root, entry.FullName).Replace(Path.DirectorySeparatorChar, "/"c)
+                    Dim isDirectory = (entry.Attributes And FileAttributes.Directory) <> 0
+                    If Not found.TryAdd(relative, isDirectory) OrElse found.Count > 16384 Then Throw New SecurityException("Release payload entry limit exceeded.")
+                    If isDirectory Then pending.Push(New DirectoryInfo(entry.FullName))
+                Next
+            End While
+            Return found
+        End Function
+
+        Private Shared Function ZipTree(zip As ZipArchive, cancellation As CancellationToken) As Dictionary(Of String, Boolean)
+            IndependentUpdateArchive.ValidateEntries(zip, cancellation)
+            Dim result As New Dictionary(Of String, Boolean)(StringComparer.Ordinal)
+            For Each entry In zip.Entries
+                cancellation.ThrowIfCancellationRequested()
+                Dim directory = entry.FullName.EndsWith("/", StringComparison.Ordinal)
+                Dim parts = entry.FullName.TrimEnd("/"c).Split("/"c)
+                Dim relative = ""
+                For i As Integer = 0 To parts.Length - 1
+                    relative = If(relative.Length = 0, parts(i), relative & "/" & parts(i))
+                    result(relative) = directory OrElse i < parts.Length - 1
+                Next
+            Next
+            Return result
+        End Function
+
+        Private Shared Sub RequireTree(root As String, expected As Dictionary(Of String, Boolean), cancellation As CancellationToken)
+            Dim actual = ReadTree(root, cancellation)
+            If actual.Count <> expected.Count Then Throw New SecurityException("Release payload file set changed.")
+            For Each pair In expected
+                Dim isDirectory As Boolean
+                If Not actual.TryGetValue(pair.Key, isDirectory) OrElse isDirectory <> pair.Value Then Throw New SecurityException("Release payload entry changed: " & pair.Key)
+            Next
+        End Sub
+
+        Private Shared Function Digest(stream As Stream, length As Long, cancellation As CancellationToken) As Byte()
+            Dim buffer = System.Buffers.ArrayPool(Of Byte).Shared.Rent(1048576)
+            Try
+                Using hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256)
+                    Dim remaining = length
+                    While remaining > 0
+                        cancellation.ThrowIfCancellationRequested()
+                        Dim count = stream.Read(buffer, 0, CInt(Math.Min(remaining, 1048576L)))
+                        If count = 0 Then Throw New SecurityException("Truncated release payload.")
+                        hash.AppendData(buffer, 0, count)
+                        remaining -= count
+                    End While
+                    cancellation.ThrowIfCancellationRequested()
+                    If stream.ReadByte() <> -1 Then Throw New SecurityException("Release payload exceeds signed length.")
+                    Return hash.GetHashAndReset()
+                End Using
+            Finally
+                System.Buffers.ArrayPool(Of Byte).Shared.Return(buffer)
+            End Try
+        End Function
+
+        Friend Shared Function Open(manifest As IndependentUpdateManifest, archivePath As String, releaseDirectory As String, cancellation As CancellationToken) As IndependentUpdatePayloadLease
+            If manifest Is Nothing Then Throw New ArgumentNullException(NameOf(manifest))
+            If Not Path.IsPathFullyQualified(archivePath) OrElse Not Path.IsPathFullyQualified(releaseDirectory) Then Throw New SecurityException("Release verification requires absolute paths.")
+            Dim root = Path.GetFullPath(releaseDirectory)
+            Dim source = Path.GetFullPath(archivePath)
+            If root.StartsWith("\\", StringComparison.Ordinal) OrElse source.StartsWith("\\", StringComparison.Ordinal) Then Throw New SecurityException("Release verification requires local paths.")
+            For Each full In New String() {root, source}
+                Dim volume As New DriveInfo(Path.GetPathRoot(full))
+                If volume.DriveType <> DriveType.Fixed OrElse Not String.Equals(volume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Throw New SecurityException("Release verification requires local NTFS.")
+            Next
+            If Not String.Equals(Path.GetFileName(source), manifest.AssetName, StringComparison.Ordinal) Then Throw New SecurityException("Signed release ZIP filename mismatch.")
+            CheckDirectory(New FileInfo(source).Directory)
+            If (File.GetAttributes(source) And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Release ZIP is a reparse point.")
+            Dim guards As New List(Of FileStream)()
+            Dim transferred As Boolean = False
+            Try
+                Using archive As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    manifest.VerifyArchive(archive, cancellation)
+                    archive.Position = 0
+                    Using zip As New ZipArchive(archive, ZipArchiveMode.Read, True)
+                        Dim expected = ZipTree(zip, cancellation)
+                        RequireTree(root, expected, cancellation)
+                        For Each entry In zip.Entries
+                            cancellation.ThrowIfCancellationRequested()
+                            If entry.FullName.EndsWith("/", StringComparison.Ordinal) Then Continue For
+                            Dim full = Path.Combine(root, entry.FullName.Replace("/"c, Path.DirectorySeparatorChar))
+                            CheckDirectory(New FileInfo(full).Directory)
+                            If (File.GetAttributes(full) And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Release member is a reparse point.")
+                            Dim guard As New FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read)
+                            guards.Add(guard)
+                            If guard.Length <> entry.Length Then Throw New SecurityException("Release payload length mismatch: " & entry.FullName)
+                            Using input = entry.Open()
+                                If Not CryptographicOperations.FixedTimeEquals(Digest(input, entry.Length, cancellation), Digest(guard, entry.Length, cancellation)) Then Throw New SecurityException("Release payload digest mismatch: " & entry.FullName)
+                            End Using
+                        Next
+                        RequireTree(root, expected, cancellation)
+                        manifest.VerifyArchive(archive, cancellation)
+                        Dim result As New IndependentUpdatePayloadLease(root, expected, guards)
+                        transferred = True
+                        Return result
+                    End Using
+                End Using
+            Finally
+                If Not transferred Then
+                    For Each guard In guards
+                        guard.Dispose()
+                    Next
+                End If
+            End Try
+        End Function
+
+        Friend Sub CheckFileSet(cancellation As CancellationToken)
+            If closed Then Throw New ObjectDisposedException(NameOf(IndependentUpdatePayloadLease))
+            RequireTree(root, expected, cancellation)
+        End Sub
+
+        Public Sub Dispose() Implements IDisposable.Dispose
+            If closed Then Return
+            closed = True
+            For Each guard In guards
+                guard.Dispose()
+            Next
+            guards.Clear()
+        End Sub
+    End Class
+
+    ' Side-by-side trial coordination. A future trusted launcher must perform
+    ' an actual readiness handshake before confirmation; no process is started here.
+    Friend NotInheritable Class IndependentUpdateTrial
+        Implements IDisposable
+
+        Private ReadOnly journal As IndependentUpdateJournal
+        Private ReadOnly payload As IndependentUpdatePayloadLease
+        Private ReadOnly trialVersion As Version
+        Private resolved As Boolean
+        Private closed As Boolean
+        Public ReadOnly Property CandidateDirectory As String
+        Public ReadOnly Property PreviousDirectory As String
+
+        Private Sub New(journal As IndependentUpdateJournal, payload As IndependentUpdatePayloadLease, trialVersion As Version, candidate As String, previous As String)
+            Me.journal = journal
+            Me.payload = payload
+            Me.trialVersion = trialVersion
+            CandidateDirectory = candidate
+            PreviousDirectory = previous
+        End Sub
+
+        Friend Shared Function Prepare(protectedRoot As String, manifest As IndependentUpdateManifest, archivePath As String, runningVersion As Version, cancellation As CancellationToken) As IndependentUpdateTrial
+            cancellation.ThrowIfCancellationRequested()
+            Dim journal = IndependentUpdateJournal.Open(protectedRoot)
+            Dim payload As IndependentUpdatePayloadLease = Nothing
+            Dim transferred As Boolean = False
+            Try
+                Dim pending = journal.State.BeginTrial(manifest, runningVersion)
+                Dim slots = Path.Combine(Path.GetFullPath(protectedRoot), "versions", pending.Architecture)
+                If Not Directory.Exists(slots) Then Throw New DirectoryNotFoundException("Version storage has not been provisioned.")
+                IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(slots))
+                Dim previous = Path.Combine(slots, pending.Confirmed.ToString(3))
+                Dim candidate = Path.Combine(slots, pending.Pending.ToString(3))
+                If Not Directory.Exists(previous) Then Throw New IOException("Previous confirmed release slot is missing.")
+                IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(previous))
+                Dim previousExe = Path.Combine(previous, IndependentUpdateArchive.ExecutableName)
+                If Not File.Exists(previousExe) OrElse (File.GetAttributes(previousExe) And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Previous release executable is unavailable.")
+                If Directory.Exists(candidate) OrElse File.Exists(candidate) Then Throw New SecurityException("Candidate slot already exists; refusing to reuse or overwrite it.")
+                Using staging = IndependentUpdateArchive.Stage(manifest, archivePath, slots, cancellation)
+                    cancellation.ThrowIfCancellationRequested()
+                    Directory.Move(staging.StagingDirectory, candidate)
+                End Using
+                ' Preserve an orphan candidate for diagnosis rather than deleting
+                ' or reusing it if verification or journal publication fails.
+                payload = IndependentUpdatePayloadLease.Open(manifest, archivePath, candidate, cancellation)
+                payload.CheckFileSet(cancellation)
+                cancellation.ThrowIfCancellationRequested()
+                journal.BeginTrial(manifest, runningVersion)
+                Dim trial As New IndependentUpdateTrial(journal, payload, manifest.ReleaseVersion, candidate, previous)
+                transferred = True
+                Return trial
+            Finally
+                If Not transferred Then
+                    If payload IsNot Nothing Then payload.Dispose()
+                    journal.Dispose()
+                End If
+            End Try
+        End Function
+
+        Friend Sub ConfirmAfterHealthCheck(cancellation As CancellationToken)
+            If closed OrElse resolved Then Throw New InvalidOperationException("Update trial is no longer pending.")
+            payload.CheckFileSet(cancellation)
+            cancellation.ThrowIfCancellationRequested()
+            journal.ConfirmTrial(trialVersion)
+            resolved = True
+        End Sub
+
+        Friend Sub Rollback()
+            If closed OrElse resolved Then Throw New InvalidOperationException("Update trial is no longer pending.")
+            journal.RollbackTrial(trialVersion)
+            resolved = True
+        End Sub
+
+        Friend Shared Function RecoverInterrupted(protectedRoot As String) As IndependentUpdateState
+            Using journal = IndependentUpdateJournal.Open(protectedRoot)
+                If journal.State.Pending IsNot Nothing Then journal.RollbackTrial(journal.State.Pending)
+                Return journal.State
+            End Using
+        End Function
+
+        Public Sub Dispose() Implements IDisposable.Dispose
+            If closed Then Return
+            Try
+                If Not resolved Then Rollback()
+            Finally
+                closed = True
+                Try
+                    payload.Dispose()
+                Finally
+                    journal.Dispose()
+                End Try
+            End Try
+        End Sub
+    End Class
+End Namespace

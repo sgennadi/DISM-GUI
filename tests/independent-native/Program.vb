@@ -210,6 +210,7 @@ Namespace NativeSmoke
             IndependentUpdateSmoke.Run()
             IndependentUpdateArchiveSmoke.Run()
             IndependentUpdateJournalSmoke.Run()
+            IndependentUpdateSlotsSmoke.Run()
             DismMountSmoke.TestRecoveryPolicy()
             DismDriverSmoke.TestFilters()
             DismDriverSmoke.TestComparison()
