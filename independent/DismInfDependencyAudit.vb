@@ -6,6 +6,7 @@ Imports System.Globalization
 Imports System.IO
 Imports System.Linq
 Imports System.Runtime.InteropServices
+Imports System.Security.Cryptography
 Imports System.Text
 Imports System.Threading
 
@@ -14,16 +15,27 @@ Namespace IndependentDismGui
         Public ReadOnly Property RequiredFiles As IReadOnlyList(Of String)
         Public ReadOnly Property Problems As IReadOnlyList(Of String)
         Public ReadOnly Property Advisory As IReadOnlyList(Of String)
-        Public Sub New(required As IReadOnlyList(Of String), problems As IReadOnlyList(Of String), advisory As IReadOnlyList(Of String))
+        Public ReadOnly Property TargetFiles As IReadOnlyDictionary(Of String, String)
+        Public Sub New(required As IReadOnlyList(Of String), problems As IReadOnlyList(Of String), advisory As IReadOnlyList(Of String), Optional targetFiles As IReadOnlyDictionary(Of String, String) = Nothing)
             RequiredFiles = required
             Me.Problems = problems
             Me.Advisory = advisory
+            Me.TargetFiles = If(targetFiles, New System.Collections.ObjectModel.ReadOnlyDictionary(Of String, String)(New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)))
+        End Sub
+        Public Sub RequireSameTarget(current As DismInfDependencyResult)
+            If current Is Nothing Then Throw New IOException("Dependency review is missing. Rescan.")
+            current.RequireValid()
+            If TargetFiles.Count <> current.TargetFiles.Count Then Throw New IOException("Target INF dependency set changed. Rescan.")
+            For Each pair In TargetFiles
+                Dim fingerprint As String = Nothing
+                If Not current.TargetFiles.TryGetValue(pair.Key, fingerprint) OrElse Not String.Equals(pair.Value, fingerprint, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Target INF dependency changed: " & pair.Key)
+            Next
         End Sub
         Public Sub RequireValid()
             If Problems.Count > 0 Then Throw New IOException("INF source preflight: " & String.Join("; ", Problems.Take(8)) & If(Problems.Count > 8, "; more omitted", ""))
         End Sub
         Public Function Summary() As String
-            Return RequiredFiles.Count & " declared source files verified. " & If(Advisory.Count > 0, String.Join("; ", Advisory.Take(4)) & If(Advisory.Count > 4, "; more references omitted", "") & ". ", "") & "Not a complete installation simulation."
+            Return RequiredFiles.Count & " declared source files verified; " & TargetFiles.Count & " target INF dependencies checked. " & If(Advisory.Count > 0, String.Join("; ", Advisory.Take(4)) & If(Advisory.Count > 4, "; more references omitted", "") & ". ", "") & "Not a complete installation simulation."
         End Function
     End Class
 
@@ -183,13 +195,174 @@ Namespace IndependentDismGui
             Next
         End Sub
 
+        Private NotInheritable Class LinkedSection
+            Public ReadOnly Includes As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+            Public ReadOnly Needs As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+        End Class
+
+        Private NotInheritable Class LinkedDocument
+            Public ReadOnly Identity As String
+            Public ReadOnly Names As HashSet(Of String)
+            Public ReadOnly Links As Dictionary(Of String, LinkedSection)
+            Public Sub New(identity As String, names As HashSet(Of String), links As Dictionary(Of String, LinkedSection))
+                Me.Identity = identity
+                Me.Names = names
+                Me.Links = links
+            End Sub
+        End Class
+
+        Private Shared Function ReadLinks(handle As IntPtr, names As HashSet(Of String), identity As String, cancellation As CancellationToken) As LinkedDocument
+            Dim links As New Dictionary(Of String, LinkedSection)(StringComparer.OrdinalIgnoreCase)
+            Dim count As Integer = 0
+            For Each section In names
+                cancellation.ThrowIfCancellationRequested()
+                Dim entry As New LinkedSection()
+                For Each directive In New String() {"Include", "Needs"}
+                    Dim context As InfContext
+                    If Not SetupFindFirstLineW(handle, section, directive, context) Then Continue For
+                    Do
+                        For Each value In Values(context)
+                            cancellation.ThrowIfCancellationRequested()
+                            count += 1
+                            If count > 50000 Then Throw New IOException("Linked INF reference limit exceeded.")
+                            If String.IsNullOrWhiteSpace(value) Then Throw New IOException("Empty " & directive & " in " & identity & " [" & section & "].")
+                            If directive = "Include" Then
+                                entry.Includes.Add(value)
+                            Else
+                                entry.Needs.Add(value)
+                            End If
+                        Next
+                        Dim following As InfContext
+                        If Not SetupFindNextMatchLineW(context, directive, following) Then Exit Do
+                        context = following
+                    Loop
+                Next
+                If entry.Includes.Count > 0 OrElse entry.Needs.Count > 0 Then links.Add(section, entry)
+            Next
+            Return New LinkedDocument(identity, names, links)
+        End Function
+
+        Private Shared Function AppliesToArchitecture(section As String, suffix As String) As Boolean
+            For Each token In section.Split("."c)
+                Select Case token.ToLowerInvariant()
+                    Case "ntx86", "ntamd64", "ntarm64", "ntarm", "ntia64"
+                        If Not String.Equals(token, "nt" & suffix, StringComparison.OrdinalIgnoreCase) Then Return False
+                End Select
+            Next
+            Return True
+        End Function
+
+        Private Shared Function ResolveSection(document As LinkedDocument, requested As String, suffix As String) As String
+            If Not AppliesToArchitecture(requested, suffix) Then Return Nothing
+            If document.Names.Contains(requested) Then Return requested
+            ' Accept a unique standard architecture decoration, including
+            ' DDInstall.Services/HW/Interfaces companion sections.
+            Dim candidates As New List(Of String)()
+            For Each ending In New String() {".Services", ".HW", ".Interfaces", ".CoInstallers", ".Components", ".Software", ".Events", ".Filters", ".COM"}
+                If requested.EndsWith(ending, StringComparison.OrdinalIgnoreCase) Then
+                    Dim stem = requested.Substring(0, requested.Length - ending.Length)
+                    candidates.Add(stem & ".NT" & suffix & ending)
+                    candidates.Add(stem & ".NT" & ending)
+                    Exit For
+                End If
+            Next
+            candidates.Add(requested & ".NT" & suffix)
+            candidates.Add(requested & ".NT")
+            Dim matches = candidates.Where(Function(candidate) document.Names.Contains(candidate)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray()
+            If matches.Length > 1 Then Throw New IOException("Ambiguous decorated Needs section: " & document.Identity & " [" & requested & "].")
+            Return If(matches.Length = 1, matches(0), Nothing)
+        End Function
+
+        Private NotInheritable Class LinkedResolver
+            Private ReadOnly targetFolder As String
+            Private ReadOnly suffix As String
+            Private ReadOnly cancellation As CancellationToken
+            Private ReadOnly documents As New Dictionary(Of String, LinkedDocument)(StringComparer.OrdinalIgnoreCase)
+            Private ReadOnly fingerprints As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+            Private ReadOnly active As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+            Private ReadOnly visited As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+
+            Public Sub New(targetFolder As String, suffix As String, cancellation As CancellationToken)
+                Me.targetFolder = Path.GetFullPath(targetFolder)
+                Me.suffix = suffix
+                Me.cancellation = cancellation
+            End Sub
+
+            Private Function OpenTarget(name As String) As LinkedDocument
+                cancellation.ThrowIfCancellationRequested()
+                Dim segments = Parts(name, False)
+                If segments.Length <> 1 OrElse Not String.Equals(Path.GetExtension(name), ".inf", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Include must name an INF in the target Windows\INF directory: " & name)
+                Dim document As LinkedDocument = Nothing
+                If documents.TryGetValue(name, document) Then Return document
+                If documents.Count >= 128 Then Throw New IOException("Target INF dependency limit exceeded.")
+                Dim full = Path.Combine(targetFolder, name)
+                If Not File.Exists(full) Then Throw New IOException("Include INF is missing in target Windows\INF: " & name)
+                DismCatalogTrust.RejectLinks(full)
+                Using guard As New FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    If guard.Length > 16777216L Then Throw New IOException("Target INF exceeds size limit: " & name)
+                    Dim fingerprint = Convert.ToHexString(SHA256.HashData(guard))
+                    Dim errorLine As UInteger
+                    Dim handle = SetupOpenInfFileW(full, Nothing, 2UI, errorLine)
+                    If handle = New IntPtr(-1) OrElse handle = IntPtr.Zero Then Throw New Win32Exception(Marshal.GetLastWin32Error(), "Cannot parse target INF " & name & " at line " & errorLine)
+                    Try
+                        document = ReadLinks(handle, Sections(handle, cancellation), "target:" & name, cancellation)
+                    Finally
+                        SetupCloseInfFile(handle)
+                    End Try
+                    guard.Position = 0
+                    If Not String.Equals(Convert.ToHexString(SHA256.HashData(guard)), fingerprint, StringComparison.Ordinal) Then Throw New IOException("Target INF changed during dependency review: " & name)
+                    fingerprints.Add(name, fingerprint)
+                    documents.Add(name, document)
+                End Using
+                Return document
+            End Function
+
+            Private Sub Visit(document As LinkedDocument, section As String, depth As Integer)
+                cancellation.ThrowIfCancellationRequested()
+                If depth > 64 OrElse visited.Count >= 4096 Then Throw New IOException("Needs traversal limit exceeded.")
+                Dim key = document.Identity & "|" & section
+                If active.Contains(key) Then Throw New IOException("Cyclic Needs dependency: " & document.Identity & " [" & section & "].")
+                If visited.Contains(key) Then Return
+                active.Add(key)
+                Try
+                    Dim links As LinkedSection = Nothing
+                    If document.Links.TryGetValue(section, links) Then
+                        Dim available As New List(Of LinkedDocument) From {document}
+                        For Each included In links.Includes.OrderBy(Function(value) value, StringComparer.OrdinalIgnoreCase)
+                            Dim item = OpenTarget(included)
+                            If Not available.Any(Function(existing) String.Equals(existing.Identity, item.Identity, StringComparison.OrdinalIgnoreCase)) Then available.Add(item)
+                        Next
+                        For Each needed In links.Needs
+                            Dim matches As New List(Of KeyValuePair(Of LinkedDocument, String))()
+                            For Each candidate In available
+                                Dim actual = ResolveSection(candidate, needed, suffix)
+                                If actual IsNot Nothing Then matches.Add(New KeyValuePair(Of LinkedDocument, String)(candidate, actual))
+                            Next
+                            If matches.Count <> 1 Then Throw New IOException(If(matches.Count = 0, "Missing", "Ambiguous") & " Needs section " & needed & " in " & document.Identity & " [" & section & "].")
+                            Visit(matches(0).Key, matches(0).Value, depth + 1)
+                        Next
+                    End If
+                    visited.Add(key)
+                Finally
+                    active.Remove(key)
+                End Try
+            End Sub
+
+            Public Function Resolve(source As LinkedDocument) As IReadOnlyDictionary(Of String, String)
+                For Each section In source.Links.Keys.OrderBy(Function(value) value, StringComparer.OrdinalIgnoreCase)
+                    If AppliesToArchitecture(section, suffix) Then Visit(source, section, 0)
+                Next
+                Return New System.Collections.ObjectModel.ReadOnlyDictionary(Of String, String)(fingerprints)
+            End Function
+        End Class
+
         Private Shared Function RelativeSource(fileName As String, diskPath As String, subdirectory As String) As String
             Dim leaf = Parts(fileName, False)
             If leaf.Length <> 1 Then Throw New IOException("Expected a source filename: " & fileName)
             Return String.Join("\", Parts(diskPath, True).Concat(Parts(subdirectory, True)).Concat(leaf))
         End Function
 
-        Public Shared Function Inspect(inf As String, architecture As UInteger, package As DismPackageAuditResult, cancellation As CancellationToken) As DismInfDependencyResult
+        Public Shared Function Inspect(inf As String, architecture As UInteger, package As DismPackageAuditResult, cancellation As CancellationToken, Optional targetInfFolder As String = Nothing) As DismInfDependencyResult
             Dim suffix As String
             Select Case architecture
                 Case 9UI : suffix = "amd64"
@@ -256,7 +429,12 @@ Namespace IndependentDismGui
                         Loop
                     Next
                 Next
-                Return New DismInfDependencyResult(required.AsReadOnly(), problems.AsReadOnly(), advisory.OrderBy(Function(item) item, StringComparer.OrdinalIgnoreCase).ToArray())
+                Dim targetFiles As IReadOnlyDictionary(Of String, String) = Nothing
+                If targetInfFolder IsNot Nothing Then
+                    Dim resolver As New LinkedResolver(targetInfFolder, suffix, cancellation)
+                    targetFiles = resolver.Resolve(ReadLinks(handle, names, "source:" & Path.GetFileName(inf), cancellation))
+                End If
+                Return New DismInfDependencyResult(required.AsReadOnly(), problems.AsReadOnly(), advisory.OrderBy(Function(item) item, StringComparer.OrdinalIgnoreCase).ToArray(), targetFiles)
             Finally
                 SetupCloseInfFile(handle)
             End Try

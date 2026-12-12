@@ -48,14 +48,16 @@ Namespace IndependentDismGui
         Public ReadOnly Property Decision As DismInfDecision
         Public ReadOnly Property CatalogAudit As DismCatalogResult
         Public ReadOnly Property PackageAudit As DismPackageAuditResult
+        Public ReadOnly Property DependencyAudit As DismInfDependencyResult
 
-        Public Sub New(path As String, details As DismInfDetails, fingerprint As String, decision As DismInfDecision, Optional audit As DismCatalogResult = Nothing, Optional packageAudit As DismPackageAuditResult = Nothing)
+        Public Sub New(path As String, details As DismInfDetails, fingerprint As String, decision As DismInfDecision, Optional audit As DismCatalogResult = Nothing, Optional packageAudit As DismPackageAuditResult = Nothing, Optional dependencyAudit As DismInfDependencyResult = Nothing)
             InfPath = path
             Me.Details = details
             Me.Fingerprint = fingerprint
             Me.Decision = decision
             CatalogAudit = audit
             Me.PackageAudit = packageAudit
+            Me.DependencyAudit = dependencyAudit
         End Sub
     End Class
 

@@ -47,6 +47,31 @@ Namespace NativeSmoke
                     rejected = True
                 End Try
                 Require(rejected, "dependency preflight blocks staging")
+                Dim targetFolder = Path.Combine(root, "target-inf")
+                Directory.CreateDirectory(targetFolder)
+                Dim targetInf = Path.Combine(targetFolder, "netclass.inf")
+                Dim helper = Path.Combine(targetFolder, "helper.inf")
+                File.WriteAllLines(targetInf, New String() {"[Version]", "Signature=""$Windows NT$""", "[Example.Install]", "Include=helper.inf", "Needs=Helper.Install.Services"})
+                File.WriteAllLines(helper, New String() {"[Version]", "Signature=""$Windows NT$""", "[Helper.Install.NTamd64.Services]", "AddService=fixture,0"})
+                Dim linked = DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None, targetFolder)
+                Require(linked.TargetFiles.Count = 2 AndAlso linked.TargetFiles.ContainsKey("helper.inf"), "Include and nested decorated Needs resolved from target INF directory")
+                linked.RequireSameTarget(DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None, targetFolder))
+                File.AppendAllText(helper, Environment.NewLine & "; changed")
+                rejected = False
+                Try
+                    linked.RequireSameTarget(DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None, targetFolder))
+                Catch ex As IOException
+                    rejected = True
+                End Try
+                Require(rejected, "target INF fingerprint changes require rescan")
+                File.Delete(helper)
+                rejected = False
+                Try
+                    DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None, targetFolder)
+                Catch ex As IOException
+                    rejected = True
+                End Try
+                Require(rejected, "missing target Include blocks preflight")
                 Dim original = File.ReadAllText(inf)
                 File.AppendAllLines(inf, New String() {"[ExtraInstall.NTarm64]", "CopyINF=Other.inf"})
                 Dim recursive = DismInfDependencyAudit.Inspect(inf, 9UI, package, CancellationToken.None)

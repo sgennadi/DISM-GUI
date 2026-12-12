@@ -112,11 +112,12 @@ Namespace IndependentDismGui
             End Try
         End Function
 
-        Private Shared Function ValidateStageCandidate(session As UInteger, scan As DismInfScanResult, item As DismInfCandidate, source As String, guard As FileStream, installed As IReadOnlyList(Of DismDriverRecord), cancellation As CancellationToken) As DismInfDetails
+        Private Shared Function ValidateStageCandidate(session As UInteger, scan As DismInfScanResult, item As DismInfCandidate, source As String, guard As FileStream, installed As IReadOnlyList(Of DismDriverRecord), cancellation As CancellationToken, targetInfFolder As String) As DismInfDetails
             cancellation.ThrowIfCancellationRequested()
             guard.Position = 0
             If Not String.Equals(Convert.ToHexString(SHA256.HashData(guard)), item.Fingerprint, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("INF changed after scanning. Rescan the source folder.")
-            DismInfDependencyAudit.Inspect(source, scan.Architecture, item.PackageAudit, cancellation).RequireValid()
+            If item.DependencyAudit Is Nothing Then Throw New IOException("Dependency review is missing. Rescan.")
+            item.DependencyAudit.RequireSameTarget(DismInfDependencyAudit.Inspect(source, scan.Architecture, item.PackageAudit, cancellation, targetInfFolder))
             Dim actual = ReadInfDetails(session, source)
             If Not DismDriverStagePolicy.SameDetails(item.Details, actual, scan.Architecture) Then Throw New IOException("Driver identity or signature status changed. Rescan the source folder.")
             If actual.Package.BootCritical <> item.Details.Package.BootCritical OrElse Not String.Equals(DismCatalogTrust.ResolveCatalog(source, actual.Package.Catalog), DismCatalogTrust.ResolveCatalog(source, item.Details.Package.Catalog), StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Catalog identity or boot-critical state changed. Rescan.")
@@ -171,6 +172,7 @@ Namespace IndependentDismGui
                                      If current.Mode <> 0 OrElse current.Status <> 0 Then Throw New IOException("Driver integration requires a healthy read/write mount.")
                                      If ReadTargetArchitecture(current) <> scan.Architecture Then Throw New IOException("Target image architecture changed. Rescan.")
                                      Dim target = LocalPath(current.MountPath)
+                                     Dim targetInfFolder = Path.Combine(target, "Windows", "INF")
                                      Dim session As UInteger
                                      Check(DismOpenSession(target, Nothing, Nothing, session), "DismOpenSession (driver staging)")
                                      Dim rows As New List(Of DismDriverStageRow)()
@@ -182,7 +184,7 @@ Namespace IndependentDismGui
                                              cancellation.ThrowIfCancellationRequested()
                                              Dim source = ResolveStagePath(scan, item, current)
                                              Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
-                                                 ValidateStageCandidate(session, scan, item, source, guard, initial, cancellation)
+                                                 ValidateStageCandidate(session, scan, item, source, guard, initial, cancellation, targetInfFolder)
                                                  lease.CheckFileSet(cancellation)
                                              End Using
                                          Next
@@ -196,11 +198,11 @@ Namespace IndependentDismGui
                                                  Dim installed = LoadDriverPackages(session)
                                                  Dim published As String = ""
                                                  Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
-                                                     Dim actual = ValidateStageCandidate(session, scan, item, source, guard, installed, cancellation)
+                                                     Dim actual = ValidateStageCandidate(session, scan, item, source, guard, installed, cancellation, targetInfFolder)
                                                      Using isolated = OpenStageProjection(lease, scan, current, cancellation)
                                                          Dim stageSource = If(isolated Is Nothing, source, isolated.InfPath)
                                                          If isolated IsNot Nothing Then
-                                                             DismInfDependencyAudit.Inspect(stageSource, scan.Architecture, item.PackageAudit, cancellation).RequireValid()
+                                                             item.DependencyAudit.RequireSameTarget(DismInfDependencyAudit.Inspect(stageSource, scan.Architecture, item.PackageAudit, cancellation, targetInfFolder))
                                                              Dim copyDetails = ReadInfDetails(session, stageSource)
                                                              If Not DismDriverStagePolicy.SameDetails(actual, copyDetails, scan.Architecture) OrElse actual.Package.BootCritical <> copyDetails.Package.BootCritical OrElse Not EqualPath(DismCatalogTrust.ResolveCatalog(stageSource, copyDetails.Package.Catalog), isolated.CatalogPath) Then Throw New IOException("Isolated INF metadata or CAT identity changed.")
                                                              isolated.CheckFileSet(cancellation)
