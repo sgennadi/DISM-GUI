@@ -120,6 +120,13 @@ Namespace IndependentDismGui
                     archive.Position = 0
                     Using zip As New ZipArchive(archive, ZipArchiveMode.Read, True)
                         Dim expected = ZipTree(zip, cancellation)
+                        Dim nativePrefix = "native/" & manifest.Architecture & "/"
+                        Dim wimlib = nativePrefix & "libwim-15.dll"
+                        Dim directory As Boolean
+                        If Not expected.TryGetValue(wimlib, directory) OrElse directory Then Throw New SecurityException("Release is missing the architecture-matched wimlib DLL.")
+                        For Each pair In expected
+                            If pair.Key.StartsWith("native/", StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(pair.Key, "native/" & manifest.Architecture, StringComparison.Ordinal) AndAlso Not pair.Key.StartsWith(nativePrefix, StringComparison.Ordinal) Then Throw New SecurityException("Unexpected native architecture directory: " & pair.Key)
+                        Next
                         RequireTree(root, expected, cancellation)
                         For Each entry In zip.Entries
                             cancellation.ThrowIfCancellationRequested()
@@ -133,6 +140,13 @@ Namespace IndependentDismGui
                             Using input = entry.Open()
                                 If Not CryptographicOperations.FixedTimeEquals(Digest(input, entry.Length, cancellation), Digest(guard, entry.Length, cancellation)) Then Throw New SecurityException("Release payload digest mismatch: " & entry.FullName)
                             End Using
+                            ' The independent single-file package may contain native
+                            ' companion DLLs, but must not include a different RID.
+                            If entry.FullName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) Then
+                                IndependentUpdatePe.RequireNative(guard, manifest.Architecture, False, entry.FullName)
+                            ElseIf entry.FullName.EndsWith(".dll", StringComparison.OrdinalIgnoreCase) Then
+                                IndependentUpdatePe.RequireNative(guard, manifest.Architecture, True, entry.FullName)
+                            End If
                         Next
                         RequireTree(root, expected, cancellation)
                         manifest.VerifyArchive(archive, cancellation)

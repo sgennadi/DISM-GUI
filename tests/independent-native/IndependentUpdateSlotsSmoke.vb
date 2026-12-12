@@ -2,6 +2,7 @@ Option Strict On
 Imports System
 Imports System.IO
 Imports System.IO.Compression
+Imports System.Runtime.InteropServices
 Imports System.Security
 Imports System.Security.Cryptography
 Imports System.Text
@@ -16,40 +17,39 @@ Namespace NativeSmoke
             Console.WriteLine("PASS: " & caption)
         End Sub
 
-        Private Function MakeRelease(root As String, publisher As RSA, version As String) As (Archive As String, Manifest As IndependentUpdateManifest)
-            Dim name = "DISM-GUI-Independent-" & version & "-win-x64.zip"
+        Private Function MakeRelease(root As String, publisher As RSA, version As String, architecture As String, Optional badExecutable As Boolean = False) As (Archive As String, Manifest As IndependentUpdateManifest)
+            Dim name = "DISM-GUI-Independent-" & version & "-win-" & architecture & ".zip"
             Dim archivePath = Path.Combine(root, name)
             Using zip = ZipFile.Open(archivePath, ZipArchiveMode.Create)
-                Using output = zip.CreateEntry(IndependentUpdateArchive.ExecutableName).Open()
-                    output.WriteByte(42)
-                End Using
-                Using output = zip.CreateEntry("native/x64/libwim-15.dll").Open()
-                    output.WriteByte(17)
-                End Using
+                Dim dll = Path.Combine(AppContext.BaseDirectory, "native", architecture, "libwim-15.dll")
+                zip.CreateEntryFromFile(If(badExecutable, dll, Environment.ProcessPath), IndependentUpdateArchive.ExecutableName)
+                zip.CreateEntryFromFile(dll, "native/" & architecture & "/libwim-15.dll")
             End Using
             Dim bytes = File.ReadAllBytes(archivePath)
-            Dim manifest = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(New With {.schema = 1, .product = IndependentUpdateManifest.ProductId, .channel = "stable", .architecture = "x64", .version = version, .asset = name, .bytes = bytes.Length, .sha256 = Convert.ToHexString(SHA256.HashData(bytes))}))
-            Return (archivePath, IndependentUpdateManifest.Verify(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), New Version(1, 0, 0), "x64"))
+            Dim manifest = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(New With {.schema = 1, .product = IndependentUpdateManifest.ProductId, .channel = "stable", .architecture = architecture, .version = version, .asset = name, .bytes = bytes.Length, .sha256 = Convert.ToHexString(SHA256.HashData(bytes))}))
+            Return (archivePath, IndependentUpdateManifest.Verify(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), New Version(1, 0, 0), architecture))
         End Function
 
         Public Sub Run()
             Dim root = Path.Combine(Path.GetTempPath(), "update-slots-" & Guid.NewGuid().ToString("N"))
-            Dim original = Path.Combine(root, "versions", "x64", "1.0.0")
+            Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+            Dim executableHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Environment.ProcessPath)))
+            Dim original = Path.Combine(root, "versions", architecture, "1.0.0")
             Directory.CreateDirectory(original)
             Dim oldExe = Path.Combine(original, IndependentUpdateArchive.ExecutableName)
             File.WriteAllBytes(oldExe, New Byte() {7})
             Dim current As New Version(1, 0, 0)
             Try
-                Using journal = IndependentUpdateJournal.Provision(root, "x64", current)
+                Using journal = IndependentUpdateJournal.Provision(root, architecture, current)
                 End Using
                 Using publisher = RSA.Create(3072)
-                    Dim first = MakeRelease(root, publisher, "1.1.0")
+                    Dim first = MakeRelease(root, publisher, "1.1.0", architecture)
                     Dim failedSlot As String
                     Using trial = IndependentUpdateTrial.Prepare(root, first.Manifest, first.Archive, current, CancellationToken.None)
                         failedSlot = trial.CandidateDirectory
                         Require(trial.PreviousDirectory = original AndAlso File.ReadAllBytes(oldExe)(0) = 7, "side-by-side trial preserves original executable")
                         Dim candidateExe = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
-                        Require(File.ReadAllBytes(candidateExe)(0) = 42, "trial contains exact signed release bytes")
+                        Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidateExe))) = executableHash, "trial contains exact signed native executable bytes")
                         Dim blocked As Boolean = False
                         Try
                             Using writer As New FileStream(candidateExe, FileMode.Open, FileAccess.Write, FileShare.Read)
@@ -74,7 +74,11 @@ Namespace NativeSmoke
                     End Using
                     Require(File.ReadAllBytes(oldExe)(0) = 7 AndAlso Directory.Exists(failedSlot), "rollback preserves original and failed slot for diagnosis")
                     Dim altered = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
-                    File.WriteAllBytes(altered, New Byte() {43})
+                    Using writer As New FileStream(altered, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                        Dim old = writer.ReadByte()
+                        writer.Position = 0
+                        writer.WriteByte(CByte(old Xor 1))
+                    End Using
                     Dim rejected As Boolean = False
                     Try
                         Using lease = IndependentUpdatePayloadLease.Open(first.Manifest, first.Archive, failedSlot, CancellationToken.None)
@@ -83,18 +87,49 @@ Namespace NativeSmoke
                         rejected = True
                     End Try
                     Require(rejected, "same-length modified release file rejected")
-                    Dim second = MakeRelease(root, publisher, "1.2.0")
+                    Dim second = MakeRelease(root, publisher, "1.2.0", architecture)
                     Using trial = IndependentUpdateTrial.Prepare(root, second.Manifest, second.Archive, current, CancellationToken.None)
                         trial.ConfirmAfterHealthCheck(CancellationToken.None)
                     End Using
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso journal.State.Pending Is Nothing, "successful trial confirms new version slot")
-                        Dim third = MakeRelease(root, publisher, "1.3.0")
+                        Dim third = MakeRelease(root, publisher, "1.3.0", architecture)
                         journal.BeginTrial(third.Manifest, second.Manifest.ReleaseVersion)
                     End Using
                     Dim recovered = IndependentUpdateTrial.RecoverInterrupted(root)
                     Require(recovered.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso recovered.Pending Is Nothing AndAlso recovered.HighWater.Equals(New Version(1, 3, 0)), "interrupted trial recovers last confirmed version")
                     Require(File.ReadAllBytes(oldExe)(0) = 7, "all trial transitions preserve earlier release bytes")
+                    Dim wrongRole = MakeRelease(root, publisher, "1.4.0", architecture, True)
+                    rejected = False
+                    Try
+                        Using trial = IndependentUpdateTrial.Prepare(root, wrongRole.Manifest, wrongRole.Archive, second.Manifest.ReleaseVersion, CancellationToken.None)
+                        End Using
+                    Catch ex As SecurityException
+                        rejected = True
+                    End Try
+                    Require(rejected, "signed DLL substituted for main executable is rejected")
+                    Using journal = IndependentUpdateJournal.Open(root)
+                        Require(journal.State.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(New Version(1, 3, 0)), "invalid PE rejected before pending activation")
+                    End Using
+                    Using executable = File.OpenRead(Environment.ProcessPath)
+                        IndependentUpdatePe.RequireNative(executable, architecture, False, "real smoke apphost")
+                        rejected = False
+                        Try
+                            IndependentUpdatePe.RequireNative(executable, If(architecture = "arm64", "x64", "arm64"), False, "wrong architecture")
+                        Catch ex As SecurityException
+                            rejected = True
+                        End Try
+                        Require(rejected, "wrong PE machine rejected")
+                    End Using
+                    Using malformed As New MemoryStream(New Byte(127) {}, False)
+                        rejected = False
+                        Try
+                            IndependentUpdatePe.RequireNative(malformed, architecture, False, "invalid PE")
+                        Catch ex As SecurityException
+                            rejected = True
+                        End Try
+                        Require(rejected, "malformed PE rejected")
+                    End Using
                 End Using
             Finally
                 Directory.Delete(root, True)
