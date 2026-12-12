@@ -30,6 +30,20 @@ Namespace IndependentDismGui
             Me.CatalogSha256 = catalogSha256
             AllPresentFilesTrusted = rows.Count > 0 AndAlso rows.All(Function(item) item.Trusted)
         End Sub
+        Public Sub RequireUnchanged(current As DismPackageAuditResult)
+            If Not AllPresentFilesTrusted OrElse current Is Nothing OrElse Not current.AllPresentFilesTrusted Then Throw New IOException("Package audit did not establish trust for every present file.")
+            If Not String.Equals(CatalogSha256, current.CatalogSha256, StringComparison.OrdinalIgnoreCase) OrElse Rows.Count <> current.Rows.Count Then Throw New IOException("Audited package changed. Audit it again before staging.")
+            Dim expected As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+            For Each item In Rows
+                If String.IsNullOrWhiteSpace(item.RelativePath) OrElse String.IsNullOrEmpty(item.Sha256) OrElse Not expected.TryAdd(item.RelativePath, item.Sha256) Then Throw New InvalidDataException("Invalid package audit snapshot.")
+            Next
+            For Each item In current.Rows
+                Dim digest As String = Nothing
+                If Not expected.TryGetValue(item.RelativePath, digest) OrElse Not String.Equals(digest, item.Sha256, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Audited package member changed: " & item.RelativePath)
+                expected.Remove(item.RelativePath)
+            Next
+            If expected.Count <> 0 Then Throw New IOException("Audited package files are missing.")
+        End Sub
     End Class
 
     ' Retains the audit's file handles until the caller completes its operation.
