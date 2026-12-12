@@ -1,6 +1,7 @@
 Option Strict On
 Imports System
 Imports System.Drawing
+Imports System.Linq
 Imports System.Threading
 Imports System.Threading.Tasks
 Imports System.Windows.Forms
@@ -13,6 +14,8 @@ Namespace IndependentDismGui
         Private ReadOnly imageIndex As Integer
         Private currentPath As String = "\"
         Private currentListing As WimDirectoryListing
+        Private visibleEntries As WimDirectoryEntry() = Array.Empty(Of WimDirectoryEntry)()
+        Private ReadOnly filterTimer As New System.Windows.Forms.Timer() With {.Interval = 180}
         Private busy As Boolean
         Private hashCancellation As CancellationTokenSource
         Private navigationCancellation As CancellationTokenSource
@@ -25,7 +28,7 @@ Namespace IndependentDismGui
         Private ReadOnly address As New TextBox() With {.ReadOnly = True, .Dock = DockStyle.Fill}
         Private ReadOnly searchBox As New TextBox() With {.PlaceholderText = "Filter this folder", .Dock = DockStyle.Fill}
         Private ReadOnly status As New Label() With {.AutoSize = True, .Dock = DockStyle.Fill}
-        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .MultiSelect = False, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
+        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .MultiSelect = False, .VirtualMode = True, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
 
         Public Sub New(image As String, index As Integer)
             source = image
@@ -41,21 +44,27 @@ Namespace IndependentDismGui
             root.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            Dim toolbar As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
-            toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-            toolbar.Controls.Add(upButton, 0, 0)
-            toolbar.Controls.Add(reloadButton, 1, 0)
-            toolbar.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            toolbar.Controls.Add(address, 2, 0)
-            toolbar.Controls.Add(hashButton, 3, 0)
-            root.Controls.Add(toolbar, 0, 0)
+            Dim navigation As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 1, .RowCount = 2}
+            navigation.Controls.Add(address, 0, 0)
+            Dim toolbar As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            toolbar.Controls.Add(upButton)
+            toolbar.Controls.Add(reloadButton)
+            toolbar.Controls.Add(hashButton)
+            navigation.Controls.Add(toolbar, 0, 1)
+            root.Controls.Add(navigation, 0, 0)
             root.Controls.Add(searchBox, 0, 1)
             grid.Columns.Add("Name", "Name")
             grid.Columns.Add("Kind", "Type")
-            grid.Columns(0).FillWeight = 75
-            grid.Columns(1).FillWeight = 25
+            grid.Columns.Add("Size", "Default bytes")
+            grid.Columns.Add("Streams", "Named streams")
+            grid.Columns(0).FillWeight = 180
+            grid.Columns(1).FillWeight = 85
+            grid.Columns(2).FillWeight = 70
+            grid.Columns(3).FillWeight = 55
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.None
+            For Each column As DataGridViewColumn In grid.Columns
+                column.SortMode = DataGridViewColumnSortMode.NotSortable
+            Next
             root.Controls.Add(grid, 0, 2)
             root.Controls.Add(hashOutput, 0, 3)
             root.Controls.Add(status, 0, 4)
@@ -70,7 +79,17 @@ Namespace IndependentDismGui
             AddHandler reloadButton.Click, Async Sub(sender, e)
                                                Await NavigateAsync(currentPath)
                                            End Sub
-            AddHandler searchBox.TextChanged, Sub(sender, e) RenderListing()
+            AddHandler searchBox.TextChanged, Sub(sender, e)
+                                                  filterTimer.Stop()
+                                                  If Not busy Then filterTimer.Start()
+                                              End Sub
+            AddHandler filterTimer.Tick, Sub(sender, e)
+                                             filterTimer.Stop()
+                                             If Not busy Then RenderListing()
+                                         End Sub
+            AddHandler FormClosed, Sub(sender, e) filterTimer.Dispose()
+            AddHandler grid.CellValueNeeded, AddressOf ReadCell
+            IndependentWindowLayout.Attach(Me)
             AddHandler grid.CellDoubleClick, AddressOf OpenDirectory
             AddHandler hashButton.Click, AddressOf HashSelected
             AddHandler FormClosing, AddressOf HandleClosing
@@ -92,8 +111,8 @@ Namespace IndependentDismGui
         End Sub
 
         Private Async Sub OpenDirectory(sender As Object, e As DataGridViewCellEventArgs)
-            If busy OrElse e.RowIndex < 0 Then Return
-            Dim entry = TryCast(grid.Rows(e.RowIndex).Tag, WimDirectoryEntry)
+            If busy OrElse e.RowIndex < 0 OrElse e.RowIndex >= visibleEntries.Length Then Return
+            Dim entry = visibleEntries(e.RowIndex)
             If entry Is Nothing OrElse Not entry.IsDirectory OrElse entry.IsReparsePoint Then Return
             Await NavigateAsync(entry.FullPath)
         End Sub
@@ -103,6 +122,7 @@ Namespace IndependentDismGui
             busy = True
             Dim tokenSource As New CancellationTokenSource()
             navigationCancellation = tokenSource
+            filterTimer.Stop()
             hashButton.Enabled = False
             searchBox.Enabled = False
             hashOutput.Clear()
@@ -149,13 +169,16 @@ Namespace IndependentDismGui
                 Return
             End If
             If busy OrElse grid.SelectedRows.Count <> 1 Then Return
-            Dim entry = TryCast(grid.SelectedRows(0).Tag, WimDirectoryEntry)
+            Dim index = grid.SelectedRows(0).Index
+            If index < 0 OrElse index >= visibleEntries.Length Then Return
+            Dim entry = visibleEntries(index)
             If entry Is Nothing OrElse entry.IsDirectory OrElse entry.IsReparsePoint Then
                 MessageBox.Show(Me, "Select a regular file.", "SHA-256", MessageBoxButtons.OK, MessageBoxIcon.Information)
                 Return
             End If
             Dim tokenSource As New CancellationTokenSource()
             hashCancellation = tokenSource
+            filterTimer.Stop()
             busy = True
             hashButton.Text = "Cancel hash"
             upButton.Enabled = False
@@ -187,15 +210,43 @@ Namespace IndependentDismGui
         End Sub
 
         Private Sub RenderListing()
-            grid.Rows.Clear()
+            filterTimer.Stop()
             If currentListing Is Nothing Then Return
+            Dim highlighted As String = Nothing
+            If grid.SelectedRows.Count = 1 Then
+                Dim index = grid.SelectedRows(0).Index
+                If index >= 0 AndAlso index < visibleEntries.Length Then highlighted = visibleEntries(index).FullPath
+            End If
             Dim term = searchBox.Text.Trim()
-            For Each entry In currentListing.Entries
-                If term.Length > 0 AndAlso Not entry.Name.Contains(term, StringComparison.OrdinalIgnoreCase) Then Continue For
-                Dim row = grid.Rows.Add(entry.Name, entry.Kind)
-                grid.Rows(row).Tag = entry
-            Next
-            status.Text = grid.Rows.Count & "/" & currentListing.Entries.Count & " entries shown. " & If(currentListing.Truncated, "PARTIAL LIST: folder limit reached. ", "") & "Read-only session; close this window before editing the archive. Reparse points are not followed."
+            Dim nextEntries = currentListing.Entries.Where(Function(entry) term.Length = 0 OrElse entry.Name.Contains(term, StringComparison.OrdinalIgnoreCase)).ToArray()
+            If Not nextEntries.SequenceEqual(visibleEntries) Then
+                grid.SuspendLayout()
+                Try
+                    grid.RowCount = 0
+                    visibleEntries = nextEntries
+                    grid.RowCount = visibleEntries.Length
+                    grid.ClearSelection()
+                    If highlighted IsNot Nothing Then
+                        Dim index = Array.FindIndex(visibleEntries, Function(entry) String.Equals(entry.FullPath, highlighted, StringComparison.Ordinal))
+                        If index >= 0 Then grid.CurrentCell = grid.Rows(index).Cells(0)
+                    End If
+                    grid.Invalidate()
+                Finally
+                    grid.ResumeLayout()
+                End Try
+            End If
+            status.Text = visibleEntries.Length & "/" & currentListing.Entries.Count & " entries shown. " & If(currentListing.Truncated, "PARTIAL LIST: folder limit reached. ", "") & "Read-only session; close this window before editing the archive. Reparse points are not followed."
+        End Sub
+
+        Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
+            If e.RowIndex < 0 OrElse e.RowIndex >= visibleEntries.Length Then Return
+            Dim entry = visibleEntries(e.RowIndex)
+            Select Case e.ColumnIndex
+                Case 0 : e.Value = entry.Name
+                Case 1 : e.Value = entry.Kind
+                Case 2 : e.Value = entry.SizeText
+                Case 3 : e.Value = If(entry.NamedStreams.HasValue, entry.NamedStreams.GetValueOrDefault().ToString(), "")
+            End Select
         End Sub
     End Class
 End Namespace

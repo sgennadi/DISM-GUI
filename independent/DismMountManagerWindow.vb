@@ -79,6 +79,7 @@ Namespace IndependentDismGui
             layout.Controls.Add(progressBar, 0, 5)
             layout.Controls.Add(status, 0, 6)
             Me.Controls.Add(layout)
+            IndependentWindowLayout.Attach(Me)
             AddHandler sourceButton.Click, AddressOf BrowseSource
             AddHandler folderButton.Click, AddressOf BrowseFolder
             AddHandler mountButton.Click, AddressOf StartMount

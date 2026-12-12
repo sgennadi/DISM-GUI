@@ -37,31 +37,30 @@ Namespace IndependentDismGui
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             Dim sourceLabel As New Label() With {.Text = source, .Dock = DockStyle.Fill, .AutoSize = False, .AutoEllipsis = True, .Height = 24}
             layout.Controls.Add(sourceLabel, 0, 0)
-            Dim pick As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 7}
+            Dim pick As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4, .RowCount = 2}
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 50))
-            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             pick.Controls.Add(New Label() With {.Text = "Left index", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
             pick.Controls.Add(leftIndex, 1, 0)
             pick.Controls.Add(New Label() With {.Text = "Right index", .AutoSize = True, .Anchor = AnchorStyles.Left}, 2, 0)
             pick.Controls.Add(rightIndex, 3, 0)
-            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            pick.Controls.Add(swapButton, 4, 0)
-            pick.Controls.Add(browseLeft, 5, 0)
-            pick.Controls.Add(browseRight, 6, 0)
+            Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            commands.Controls.Add(swapButton)
+            commands.Controls.Add(browseLeft)
+            commands.Controls.Add(browseRight)
+            commands.Controls.Add(compareTreeButton)
+            pick.Controls.Add(commands, 0, 1)
+            pick.SetColumnSpan(commands, 4)
             layout.Controls.Add(pick, 0, 1)
-            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4}
+            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 3}
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 30))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 70))
             filters.Controls.Add(New Label() With {.Text = "Show", .AutoSize = True, .Anchor = AnchorStyles.Left}, 0, 0)
             filters.Controls.Add(filter, 1, 0)
-            filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
             filters.Controls.Add(searchBox, 2, 0)
-            filters.Controls.Add(compareTreeButton, 3, 0)
             layout.Controls.Add(filters, 0, 2)
             grid.Columns.Add("Field", "Property")
             grid.Columns.Add("LeftValue", "Left index")
@@ -74,6 +73,7 @@ Namespace IndependentDismGui
             layout.Controls.Add(grid, 0, 3)
             layout.Controls.Add(summary, 0, 4)
             Me.Controls.Add(layout)
+            IndependentWindowLayout.Attach(Me)
 
             For Each item In inventory
                 leftIndex.Items.Add(item)

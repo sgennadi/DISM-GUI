@@ -3,6 +3,7 @@ Imports System
 Imports System.Collections.Generic
 Imports System.Drawing
 Imports System.IO
+Imports System.Linq
 Imports System.Threading
 Imports System.Threading.Tasks
 Imports System.Windows.Forms
@@ -76,6 +77,7 @@ Namespace IndependentDismGui
             layout.Controls.Add(grid, 0, 3)
             layout.Controls.Add(status, 0, 4)
             Me.Controls.Add(layout)
+            IndependentWindowLayout.Attach(Me)
             status.Text = "Select Compare. File hashes and file data are not verified."
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
             AddHandler scanButton.Click, AddressOf StartScan
@@ -169,10 +171,12 @@ Namespace IndependentDismGui
                 If query.Length > 0 AndAlso Not entry.Path.Contains(query, StringComparison.OrdinalIgnoreCase) Then Continue For
                 rows.Add(entry)
             Next
-            grid.RowCount = 0
-            visibleRows = rows
-            grid.RowCount = rows.Count
-            grid.Invalidate()
+            If Not rows.SequenceEqual(visibleRows) Then
+                grid.RowCount = 0
+                visibleRows = rows
+                grid.RowCount = rows.Count
+                grid.Invalidate()
+            End If
             UpdateBatchButton()
             Dim isPartial = scanResult.LeftTruncated OrElse scanResult.RightTruncated
             status.Text = If(isPartial, "PARTIAL: entry limit reached. ", "") & If(scannedRecursive, "Tree: ", "Root only: ") & rows.Count & "/" & scanResult.Rows.Count & " shown; " & confirmed & " differences; " & unknown & " unknown. Stored SHA-1 is metadata only; file bytes have not been verified."
@@ -256,6 +260,7 @@ Namespace IndependentDismGui
                 dialog.Controls.Add(layout)
                 dialog.AcceptButton = closeButton
                 dialog.CancelButton = closeButton
+                IndependentWindowLayout.Attach(dialog)
                 dialog.ShowDialog(Me)
             End Using
         End Sub

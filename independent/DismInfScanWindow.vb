@@ -129,23 +129,11 @@ Namespace IndependentDismGui
             AddHandler cancelOperationButton.Click, Sub(sender, e) RequestCancel()
             AddHandler FormClosing, AddressOf HandleWindowClosing
             AddHandler Shown, Async Sub(sender, e)
-                                  FitWorkingArea(Me)
                                   If Directory.Exists(folderBox.Text) Then Await ScanAsync()
                               End Sub
+            IndependentWindowLayout.Attach(Me)
             refreshButton.Enabled = Directory.Exists(folderBox.Text)
             status.Text = "Choose a trusted driver folder to compare."
-        End Sub
-
-        ' Clamp already-scaled WinForms bounds to the actual monitor work area.
-        ' This also keeps dialogs usable at 200% DPI on smaller displays.
-        Private Shared Sub FitWorkingArea(window As Form)
-            Dim area = Screen.FromControl(window).WorkingArea
-            Dim minimum = window.MinimumSize
-            window.MinimumSize = New Size(Math.Min(minimum.Width, area.Width), Math.Min(minimum.Height, area.Height))
-            Dim actual As New Size(Math.Min(window.Width, area.Width), Math.Min(window.Height, area.Height))
-            Dim left = Math.Max(area.Left, Math.Min(window.Left, area.Right - actual.Width))
-            Dim top = Math.Max(area.Top, Math.Min(window.Top, area.Bottom - actual.Height))
-            window.Bounds = New Rectangle(New Point(left, top), actual)
         End Sub
 
         ' A native package audit can emit thousands of status updates.
@@ -380,8 +368,7 @@ Namespace IndependentDismGui
                 layout.Controls.Add(actions, 0, 1)
                 review.Controls.Add(layout)
                 review.CancelButton = cancel
-                review.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
-                AddHandler review.Shown, Sub(senderForm, eventArgs) FitWorkingArea(review)
+                IndependentWindowLayout.Attach(review)
                 If review.ShowDialog(Me) <> DialogResult.OK Then Return
             End Using
             Dim tokenSource As New CancellationTokenSource()
@@ -459,8 +446,7 @@ Namespace IndependentDismGui
                 layout.Controls.Add(closeButton, 0, 2)
                 dialog.Controls.Add(layout)
                 dialog.CancelButton = closeButton
-                dialog.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
-                AddHandler dialog.Shown, Sub(senderForm, eventArgs) FitWorkingArea(dialog)
+                IndependentWindowLayout.Attach(dialog)
                 dialog.ShowDialog(Me)
             End Using
         End Sub
@@ -568,8 +554,7 @@ Namespace IndependentDismGui
                 layout.Controls.Add(closeButton, 0, 3)
                 dialog.Controls.Add(layout)
                 dialog.CancelButton = closeButton
-                dialog.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
-                AddHandler dialog.Shown, Sub(senderForm, eventArgs) FitWorkingArea(dialog)
+                IndependentWindowLayout.Attach(dialog)
                 dialog.ShowDialog(Me)
             End Using
         End Sub

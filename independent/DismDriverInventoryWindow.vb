@@ -21,6 +21,9 @@ Namespace IndependentDismGui
         Private records As IReadOnlyList(Of DismDriverRecord) = Array.Empty(Of DismDriverRecord)()
         Private visibleRecords As DismDriverRecord() = Array.Empty(Of DismDriverRecord)()
         Private busy As Boolean
+        Private ReadOnly filterTimer As New System.Windows.Forms.Timer() With {.Interval = 180}
+        Private thirdPartyCount As Integer
+        Private criticalCount As Integer
 
         Public Sub New(selected As DismMountRecord)
             If selected Is Nothing Then Throw New ArgumentNullException(NameOf(selected))
@@ -58,8 +61,17 @@ Namespace IndependentDismGui
             Me.Controls.Add(layout)
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
             AddHandler compareButton.Click, AddressOf OpenComparison
-            AddHandler searchBox.TextChanged, Sub(sender, e) ApplyFilter()
+            AddHandler searchBox.TextChanged, Sub(sender, e)
+                                                  filterTimer.Stop()
+                                                  If Not busy Then filterTimer.Start()
+                                              End Sub
+            AddHandler filterTimer.Tick, Sub(sender, e)
+                                             filterTimer.Stop()
+                                             If Not busy Then ApplyFilter()
+                                         End Sub
             AddHandler inboxBox.CheckedChanged, Sub(sender, e) ApplyFilter()
+            AddHandler FormClosed, Sub(sender, e) filterTimer.Dispose()
+            IndependentWindowLayout.Attach(Me)
             AddHandler refreshButton.Click, Async Sub(sender, e)
                                                 Await RefreshAsync()
                                             End Sub
@@ -71,17 +83,19 @@ Namespace IndependentDismGui
                                     End Sub
         End Sub
 
-        Private Sub OpenComparison(sender As Object, e As EventArgs)
+        Private Async Sub OpenComparison(sender As Object, e As EventArgs)
             If busy Then Return
             Using dialog As New DismInfScanWindow(mount, lastFolder)
                 dialog.ShowDialog(Me)
                 lastFolder = dialog.SourceFolder
             End Using
+            Await RefreshAsync()
         End Sub
 
         Private Async Function RefreshAsync() As Task
             If busy Then Return
             busy = True
+            filterTimer.Stop()
             refreshButton.Enabled = False
             compareButton.Enabled = False
             searchBox.Enabled = False
@@ -91,7 +105,9 @@ Namespace IndependentDismGui
             grid.RowCount = 0
             status.Text = "Reading mounted image through Microsoft DISM API..."
             Try
-                records = Await Task.Run(Function() DismNativeInventory.ReadMountedDrivers(mount))
+                records = Await Task.Run(Function() DismNativeInventory.ReadMountedDrivers(mount).OrderBy(Function(item) item.PublishedName, StringComparer.OrdinalIgnoreCase).ToArray())
+                thirdPartyCount = records.Where(Function(item) Not item.InBox).Count()
+                criticalCount = records.Where(Function(item) item.BootCritical).Count()
                 ApplyFilter()
             Catch ex As Exception
                 status.Text = "Driver inventory failed: " & ex.Message
@@ -105,11 +121,15 @@ Namespace IndependentDismGui
         End Function
 
         Private Sub ApplyFilter()
-            grid.RowCount = 0
-            visibleRecords = records.Where(Function(item) item.Matches(searchBox.Text, inboxBox.Checked)).OrderBy(Function(item) item.PublishedName, StringComparer.OrdinalIgnoreCase).ToArray()
-            grid.RowCount = visibleRecords.Length
-            grid.Invalidate()
-            status.Text = visibleRecords.Length & "/" & records.Count & " shown. " & records.Where(Function(item) Not item.InBox).Count() & " third-party packages. " & records.Where(Function(item) item.BootCritical).Count() & " boot-critical. No driver changes performed."
+            filterTimer.Stop()
+            Dim nextRecords = records.Where(Function(item) item.Matches(searchBox.Text, inboxBox.Checked)).ToArray()
+            If Not nextRecords.SequenceEqual(visibleRecords) Then
+                grid.RowCount = 0
+                visibleRecords = nextRecords
+                grid.RowCount = visibleRecords.Length
+                grid.Invalidate()
+            End If
+            status.Text = visibleRecords.Length & "/" & records.Count & " shown. " & thirdPartyCount & " third-party packages. " & criticalCount & " boot-critical. Inventory is read-only."
         End Sub
 
         Private Sub ReadCell(sender As Object, e As DataGridViewCellValueEventArgs)
