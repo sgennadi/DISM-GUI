@@ -4,6 +4,7 @@ Imports System.Collections.Generic
 Imports System.Diagnostics
 Imports System.Globalization
 Imports System.IO
+Imports System.Linq
 Imports System.Security.Cryptography
 Imports System.Text
 Imports System.Threading
@@ -33,9 +34,16 @@ Namespace IndependentDismGui
             Return values(0)
         End Function
 
+        ' Group requests by image index to avoid switching native image metadata
+        ' for each alternating comparison row. The public result order is stable.
+        Friend Shared Function ReadOrder(requests As IReadOnlyList(Of WimHashRequest)) As Integer()
+            Return Enumerable.Range(0, requests.Count).OrderBy(Function(position) requests(position).ImageIndex).ThenBy(Function(position) position).ToArray()
+        End Function
+
         Public Shared Async Function ComputeBatchAsync(image As String, requests As IReadOnlyList(Of WimHashRequest), cancellation As CancellationToken, Optional onResource As Action(Of Integer) = Nothing) As Task(Of IReadOnlyList(Of String))
             cancellation.ThrowIfCancellationRequested()
             If requests Is Nothing OrElse requests.Count < 1 OrElse requests.Count > WimNativeStreamWorker.MaxRequests Then Throw New ArgumentException("Invalid hash request count.")
+            Dim snapshot = requests.ToArray()
             Dim absoluteImage = Path.GetFullPath(image)
             Dim executable = Environment.ProcessPath
             If String.IsNullOrEmpty(executable) OrElse Not File.Exists(executable) OrElse String.Equals(Path.GetFileNameWithoutExtension(executable), "dotnet", StringComparison.OrdinalIgnoreCase) Then Throw New InvalidOperationException("Run the published application executable to use native streaming.")
@@ -43,9 +51,13 @@ Namespace IndependentDismGui
                 Dim count = guard.ImageCount
                 Dim utf8 As New UTF8Encoding(False, True)
                 Dim manifest As New StringBuilder()
-                manifest.AppendLine(requests.Count.ToString(CultureInfo.InvariantCulture))
-                For Each request In requests
+                For Each request In snapshot
                     ValidateRequest(request, count)
+                Next
+                Dim schedule = ReadOrder(snapshot)
+                manifest.AppendLine(snapshot.Length.ToString(CultureInfo.InvariantCulture))
+                For Each position In schedule
+                    Dim request = snapshot(position)
                     Dim encoded = Convert.ToBase64String(utf8.GetBytes(request.Entry.FullPath))
                     If encoded.Length > 262000 Then Throw New InvalidDataException("WIM path exceeds worker protocol limit.")
                     manifest.Append(request.ImageIndex.ToString(CultureInfo.InvariantCulture)).Append(":"c).AppendLine(encoded)
@@ -73,10 +85,11 @@ Namespace IndependentDismGui
                         proc.StandardInput.Close()
                         Dim stream = proc.StandardOutput.BaseStream
                         Dim buffer(262143) As Byte
-                        Dim values As New List(Of String)(requests.Count)
-                        For Each request In requests
+                        Dim values(snapshot.Length - 1) As String
+                        Dim completed As Integer = 0
+                        For Each position In schedule
                             cancellation.ThrowIfCancellationRequested()
-                            Dim entry = request.Entry
+                            Dim entry = snapshot(position).Entry
                             Dim remaining = entry.DefaultSize.Value
                             Using sha256Digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256), sha1Digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA1)
                                 While remaining > 0
@@ -90,9 +103,10 @@ Namespace IndependentDismGui
                                 Dim observed = Convert.ToHexString(sha1Digest.GetHashAndReset())
                                 Dim expected = If(entry.StoredSha1 = "EMPTY" AndAlso entry.DefaultSize.Value = 0L, Convert.ToHexString(SHA1.HashData(Array.Empty(Of Byte)())), entry.StoredSha1)
                                 If Not String.Equals(observed, expected, StringComparison.OrdinalIgnoreCase) Then Throw New InvalidDataException("Read SHA-1 differs from the stored resource hash: " & entry.FullPath)
-                                values.Add(Convert.ToHexString(sha256Digest.GetHashAndReset()))
+                                values(position) = Convert.ToHexString(sha256Digest.GetHashAndReset())
                             End Using
-                            If onResource IsNot Nothing Then onResource(values.Count)
+                            completed += 1
+                            If onResource IsNot Nothing Then onResource(completed)
                         Next
                         If Await stream.ReadAsync(buffer.AsMemory(0, 1), cancellation).ConfigureAwait(False) <> 0 Then Throw New InvalidDataException("Unexpected trailing bytes from native worker.")
                         Await proc.WaitForExitAsync(cancellation).ConfigureAwait(False)
@@ -100,7 +114,7 @@ Namespace IndependentDismGui
                         cancellation.ThrowIfCancellationRequested()
                         If proc.ExitCode <> 0 Then Throw New IOException("Native DLL streaming failed (" & proc.ExitCode & "): " & detail)
                         ' Never return partially verified results.
-                        Return values.AsReadOnly()
+                        Return Array.AsReadOnly(values)
                     Finally
                         If Not proc.HasExited Then
                             Try

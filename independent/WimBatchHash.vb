@@ -73,7 +73,7 @@ Namespace IndependentDismGui
             Return digest
         End Function
 
-        Public Shared Async Function CompareAsync(image As String, leftIndex As Integer, rightIndex As Integer, selected As IReadOnlyList(Of WimTreeRow), recursive As Boolean, progress As IProgress(Of Integer), cancellation As CancellationToken) As Task(Of WimBatchHashResult)
+        Public Shared Async Function CompareAsync(image As String, leftIndex As Integer, rightIndex As Integer, selected As IReadOnlyList(Of WimTreeRow), recursive As Boolean, progress As IProgress(Of Integer), cancellation As CancellationToken, Optional resourceProgress As IProgress(Of String) = Nothing) As Task(Of WimBatchHashResult)
             If selected Is Nothing OrElse selected.Count = 0 OrElse selected.Count > MaxRows Then Throw New ArgumentException("Select 1 to " & MaxRows & " rows.")
             cancellation.ThrowIfCancellationRequested()
             Dim absolutePath = Path.GetFullPath(image)
@@ -103,7 +103,10 @@ Namespace IndependentDismGui
                 If requests.Count > 0 Then
                     Try
                         counts(2) += 1
-                        Dim digests = Await WimFileHash.ComputeBatchAsync(absolutePath, requests.AsReadOnly(), cancellation).ConfigureAwait(False)
+                        If resourceProgress IsNot Nothing Then resourceProgress.Report("Reading 0/" & requests.Count & " unique resources")
+                        Dim digests = Await WimFileHash.ComputeBatchAsync(absolutePath, requests.AsReadOnly(), cancellation, Sub(done)
+                                                                                                                               If resourceProgress IsNot Nothing Then resourceProgress.Report("Reading " & done & "/" & requests.Count & " unique resources")
+                                                                                                                           End Sub).ConfigureAwait(False)
                         If digests.Count <> requests.Count Then Throw New InvalidDataException("Incomplete native hash batch.")
                         For i As Integer = 0 To requests.Count - 1
                             Dim key = ResourceKey(requests(i).Entry)
@@ -119,6 +122,7 @@ Namespace IndependentDismGui
                         unreadPreloaded.Clear()
                         counts(0) = 0
                         usedFallback = True
+                        If resourceProgress IsNot Nothing Then resourceProgress.Report("Batch read failed; retrying selected resources individually.")
                     End Try
                 End If
                 For Each previous In selected

@@ -206,8 +206,11 @@ Namespace IndependentDismGui
             Dim reportProgress As New Progress(Of Integer)(Sub(done)
                                                                If scanCancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then status.Text = "SHA-256: " & done & "/" & selected.Count
                                                            End Sub)
+            Dim resourceProgress As New Progress(Of String)(Sub(message)
+                                                                  If scanCancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then status.Text = message
+                                                              End Sub)
             Try
-                result = Await WimBatchHash.CompareAsync(sourcePath, leftIndex, rightIndex, selected, scannedRecursive, reportProgress, tokenSource.Token)
+                result = Await WimBatchHash.CompareAsync(sourcePath, leftIndex, rightIndex, selected, scannedRecursive, reportProgress, tokenSource.Token, resourceProgress)
                 tokenSource.Token.ThrowIfCancellationRequested()
                 status.Text = "SHA-256 batch finished. " & result.ResourcesRead & " resources read; " & result.CacheHits & " reused."
             Catch ex As OperationCanceledException

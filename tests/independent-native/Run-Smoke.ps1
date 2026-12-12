@@ -58,7 +58,11 @@ New-Item -ItemType Directory -Path $splitDir | Out-Null
 $swm = Join-Path $splitDir 'fixture.swm'
 & $cli[0].FullName split $wim $swm 1 --check
 if (@(Get-ChildItem -LiteralPath $splitDir -File -Filter '*.swm').Count -lt 2) { throw 'Split fixture did not produce multiple parts' }
-& (Join-Path $out 'NativeSmoke.exe') $wim $corrupt $swm
+# A real solid LZMS archive exercises ESD-specific resource decoding.
+$esd = Join-Path $work 'fixture.esd'
+& $cli[0].FullName export $wim all $esd --compress=LZMS --solid --check
+if (-not (Test-Path -LiteralPath $esd -PathType Leaf)) { throw 'Solid ESD fixture missing' }
+& (Join-Path $out 'NativeSmoke.exe') $wim $corrupt $swm $esd
 if ($LASTEXITCODE -ne 0) { throw "Native smoke failed: $LASTEXITCODE" }
 
 

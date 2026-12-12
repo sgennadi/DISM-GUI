@@ -94,13 +94,42 @@ Namespace NativeSmoke
             Require(parts.Select(Function(p) Digest(p)).SequenceEqual(before), "SWM fixture restored after negative tests")
         End Sub
 
+        Private Sub TestSolidEsd(image As String, esd As String)
+            Dim before = Digest(esd)
+            Require(WimLibBridge.ReadInventory(esd).Count = 2, "solid LZMS ESD two-index inventory")
+            Dim left = WimLibBridge.ListDirectory(esd, 1, "\").Entries
+            Dim right = WimLibBridge.ListDirectory(esd, 2, "\").Entries
+            Dim binary = left.Single(Function(entry) entry.Name = "binary.bin")
+            Dim data = left.Single(Function(entry) entry.Name = "data.txt")
+            Dim changed = right.Single(Function(entry) entry.Name = "data.txt")
+            Dim requests As WimHashRequest() = {New WimHashRequest(1, binary), New WimHashRequest(2, changed), New WimHashRequest(1, data)}
+            Require(WimFileHash.ReadOrder(requests).SequenceEqual(New Integer() {0, 2, 1}), "native streaming groups interleaved requests by image index")
+            Dim completed As New List(Of Integer)()
+            Dim timer = System.Diagnostics.Stopwatch.StartNew()
+            Dim hashes = WimFileHash.ComputeBatchAsync(esd, requests, CancellationToken.None, Sub(done) completed.Add(done)).GetAwaiter().GetResult()
+            timer.Stop()
+            Require(completed.SequenceEqual(New Integer() {1, 2, 3}), "resource progress is monotonic")
+            Require(hashes.SequenceEqual(New String() {Convert.ToHexString(SHA256.HashData(New Byte() {0, 10, 13, 26, 255, 128, 10})), Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes("xyz"))), Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes("abc")))}), "solid ESD stream bytes and original request order")
+            Console.WriteLine("METRIC: ESD grouped 3 resources; elapsed ms=" & timer.ElapsedMilliseconds)
+            Using session As New WimDirectorySession(esd, 1)
+                Require(session.ListAsync("\nested", CancellationToken.None).GetAwaiter().GetResult().Entries.Any(Function(entry) entry.Name = "child.txt"), "solid ESD persistent directory navigation")
+            End Using
+            Dim comparison = WimLibBridge.CompareTrees(esd, 1, 2, True, CancellationToken.None)
+            Dim selected = comparison.Rows.Where(Function(row) row.Path = "\data.txt" OrElse row.Path = "\same.txt").ToArray()
+            Dim batch = WimBatchHash.CompareAsync(esd, 1, 2, selected, True, Nothing, CancellationToken.None).GetAwaiter().GetResult()
+            Require(batch.Rows.Count = 2 AndAlso batch.ResourcesRead = 3 AndAlso batch.CacheHits = 1 AndAlso batch.WorkerRequests = 1 AndAlso Not batch.UsedFallback, "solid ESD grouped tree batch and resource reuse")
+            Require(batch.Rows.Any(Function(row) row.Path = "\data.txt" AndAlso row.Result = "SHA-256 differs") AndAlso batch.Rows.Any(Function(row) row.Path = "\same.txt" AndAlso row.Result = "SHA-256 matches"), "solid ESD comparisons match expected content")
+            Require(WimLibBridge.VerifyIntegrity(esd, CancellationToken.None) = 2, "solid ESD native integrity verification")
+            Require(Digest(esd) = before, "solid ESD remains unchanged")
+        End Sub
+
         Sub Main(args As String())
             If WimNativeStreamWorker.TryRun(args) Then Return
             If args.Length > 0 AndAlso args(0) = "--offline-driver-test" Then
                 DismOfflineDriverTest.Run(args)
                 Return
             End If
-            If args.Length <> 3 Then Throw New ArgumentException("Expected WIM, corrupt copy and first SWM part.")
+            If args.Length <> 4 Then Throw New ArgumentException("Expected WIM, corrupt copy, first SWM part and solid ESD.")
             Dim image = args(0)
             Dim before = Digest(image)
             Dim inventory = WimLibBridge.ReadInventory(image)
@@ -177,6 +206,7 @@ Namespace NativeSmoke
             Require(WimLibBridge.VerifyIntegrity(image, CancellationToken.None) = 2, "native full verification")
             Require(before = Digest(image), "source remains unchanged")
             TestSplit(image, args(2))
+            TestSolidEsd(image, args(3))
             DismMountSmoke.TestRecoveryPolicy()
             DismDriverSmoke.TestFilters()
             DismDriverSmoke.TestComparison()

@@ -57,3 +57,7 @@ Use an elevated PowerShell terminal, .NET 11 SDK, a complete standalone Windows 
 ### Driver Studio responsiveness
 
 Search is debounced by 180 ms; filtering preserves the highlighted candidate when it remains visible and does not rebuild the grid if the results are unchanged. Selected candidates and visible candidates use hash-set membership; the scan result takes an immutable copy of its candidate list. Progress posts to the UI at most once per 100 ms during each operation. The folder path has a separate row, buttons wrap, Add is the first displayed grid column, and Driver Studio and its report dialogs clamp their scaled size to the monitor working area. Per-monitor V2 DPI mode is retained. Actual visual verification on 200% DPI and throughput benchmarking on large OEM repositories remain acceptance tasks.
+
+### Grouped streaming and solid ESD coverage
+
+Native SHA-256 requests are grouped by image index inside one worker while results are returned in the original caller order. This reduces unnecessary index transitions without changing exact path, stored SHA-1, resource-length, EOF or worker-exit verification. Tree comparison reports unique-resource progress during the worker read, rather than waiting for the final row processing. Native CI creates a solid LZMS ESD fixture and checks inventory, persistent navigation, mixed-index byte hashing, resource deduplication, integrity and an unchanged source. Timing output is diagnostic only, not a claimed production speedup. The runtime remains DLL-only; the upstream CLI is used to construct test fixtures.
