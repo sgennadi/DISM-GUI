@@ -73,23 +73,66 @@ Namespace NativeSmoke
             Require(matches.Count = 1, "Committed WIM did not contain one matching INF: " & details.Package.OriginalFile)
         End Sub
 
+        Private Function Scenario(item As DismInfCandidate) As String
+            If item.CopyInfGraph IsNot Nothing AndAlso item.CopyInfGraph.Nodes.Count > 1 Then Return "CopyINF"
+            If item.DependencyAudit IsNot Nothing AndAlso item.DependencyAudit.TargetFiles.Count > 0 Then Return "IncludeNeeds"
+            Return "SinglePackage"
+        End Function
+
+        Private Function ChooseCandidates(scan As DismInfScanResult, explicitInf As String, report As String) As IReadOnlyList(Of DismInfCandidate)
+            If explicitInf IsNot Nothing Then
+                Dim selected = scan.Candidates.SingleOrDefault(Function(item) String.Equals(item.InfPath, explicitInf, StringComparison.OrdinalIgnoreCase))
+                Require(selected IsNot Nothing, "Selected INF was not included in driver scan.")
+                Log(report, "Scan: " & selected.Decision.Status & " | " & selected.Decision.Reason)
+                Return New DismInfCandidate() {selected}
+            End If
+            Dim chosen As New List(Of DismInfCandidate)()
+            Log(report, "Auto scan candidates: " & scan.Candidates.Count)
+            For Each item In scan.Candidates
+                Log(report, "Candidate: " & Path.GetFileName(item.InfPath) & " | " & item.Decision.Status & " | " & item.Decision.Reason)
+            Next
+            ' Each real scenario is counted only if a signed, eligible package
+            ' actually passes the production staging policy and post-commit checks.
+            For Each kind In New String() {"CopyINF", "IncludeNeeds", "SinglePackage"}
+                For Each item In scan.Candidates.Where(Function(candidate) candidate.Decision.Eligible AndAlso Scenario(candidate) = kind).OrderBy(Function(candidate) candidate.Details.Package.BootCritical).ThenBy(Function(candidate) candidate.InfPath, StringComparer.OrdinalIgnoreCase)
+                    Dim proposed As New List(Of DismInfCandidate)(chosen) From {item}
+                    Try
+                        DismDriverStagePolicy.ValidateSelection(scan, proposed)
+                    Catch ex As InvalidOperationException
+                        Continue For
+                    End Try
+                    chosen.Add(item)
+                    Exit For
+                Next
+            Next
+            Require(chosen.Count > 0, "No real signed OEM package passed the production scan and selection policy.")
+            Return chosen.AsReadOnly()
+        End Function
+
         Public Sub Run(args As String())
-            If args.Length <> 5 Then Throw New ArgumentException("Usage: --offline-driver-test <source.wim> <index> <driver.inf> <existing-work-root>")
+            If args.Length <> 5 Then Throw New ArgumentException("Usage: --offline-driver-test <source.wim> <index> <driver.inf> <existing-work-root> OR --offline-driver-auto-test <source.wim> <index> <driver-folder> <existing-work-root>")
+            Dim automatic = String.Equals(args(0), "--offline-driver-auto-test", StringComparison.Ordinal)
             Require(DismNativeInventory.IsAdministrator(), "Run from an elevated administrator terminal.")
             Dim source = Path.GetFullPath(args(1))
             Dim index As Integer
             If Not Integer.TryParse(args(2), NumberStyles.None, CultureInfo.InvariantCulture, index) OrElse index < 1 Then Throw New ArgumentException("Invalid WIM index.")
-            Dim inf = Path.GetFullPath(args(3))
+            Dim driverInput = Path.GetFullPath(args(3))
+            Dim inf As String = If(automatic, Nothing, driverInput)
             Dim workRoot = Path.GetFullPath(args(4))
             Require(File.Exists(source) AndAlso String.Equals(Path.GetExtension(source), ".wim", StringComparison.OrdinalIgnoreCase), "Select a standalone source WIM.")
-            Require(File.Exists(inf) AndAlso String.Equals(Path.GetExtension(inf), ".inf", StringComparison.OrdinalIgnoreCase), "Select a real signed driver INF.")
+            If automatic Then
+                Require(Directory.Exists(driverInput), "Select a real signed driver folder.")
+                CheckDirectory(driverInput)
+            Else
+                Require(File.Exists(inf) AndAlso String.Equals(Path.GetExtension(inf), ".inf", StringComparison.OrdinalIgnoreCase), "Select a real signed driver INF.")
+                DismCatalogTrust.RejectLinks(inf)
+            End If
             Require(Directory.Exists(workRoot), "The work root must already exist.")
             EnsureLocal(source)
             EnsureLocal(workRoot)
             DismCatalogTrust.RejectLinks(source)
-            DismCatalogTrust.RejectLinks(inf)
             CheckDirectory(workRoot)
-            Dim driverRoot = Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(inf))
+            Dim driverRoot = Path.TrimEndingDirectorySeparator(If(automatic, driverInput, Path.GetDirectoryName(inf)))
             Dim runRoot = Path.Combine(workRoot, "DismGui-Offline-" & Guid.NewGuid().ToString("N"))
             Require(Not runRoot.StartsWith(driverRoot & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase), "Work directory must be outside the driver source tree.")
             Dim copy = Path.Combine(runRoot, "test-copy.wim")
@@ -103,7 +146,7 @@ Namespace NativeSmoke
                 Directory.CreateDirectory(mount)
                 Log(report, "Source: " & source & " | index " & index)
                 Log(report, "Source SHA-256: " & originalHash)
-                Log(report, "Driver INF: " & inf)
+                Log(report, If(automatic, "Driver folder: ", "Driver INF: ") & driverInput)
                 Log(report, "Test copy: " & copy)
                 Dim success As Boolean = False
                 Try
@@ -119,15 +162,16 @@ Namespace NativeSmoke
                     Require(rw IsNot Nothing AndAlso rw.Mode = 0 AndAlso rw.Status = 0, "Healthy test copy mount not verified.")
                     Log(report, "Read/write mount verified.")
                     Dim scan = DismNativeInventory.ScanDriverFolder(rw, driverRoot, CancellationToken.None)
-                    Dim selected = scan.Candidates.SingleOrDefault(Function(item) String.Equals(item.InfPath, inf, StringComparison.OrdinalIgnoreCase))
-                    Require(selected IsNot Nothing, "Selected INF was not included in driver scan.")
-                    Log(report, "Scan: " & selected.Decision.Status & " | " & selected.Decision.Reason)
-                    DismDriverStagePolicy.ValidateSelection(scan, New DismInfCandidate() {selected})
-                    Dim result = DismNativeInventory.StageSelectedDrivers(rw, scan, New DismInfCandidate() {selected}, CancellationToken.None)
+                    Dim selected = ChooseCandidates(scan, inf, report)
+                    DismDriverStagePolicy.ValidateSelection(scan, selected)
+                    For Each candidate In selected
+                        Log(report, "Selected scenario: " & Scenario(candidate) & " | " & Path.GetFileName(candidate.InfPath))
+                    Next
+                    Dim result = DismNativeInventory.StageSelectedDrivers(rw, scan, selected, CancellationToken.None)
                     For Each row In result.Rows
                         Log(report, row.State & " | " & row.InfPath & " | " & row.PublishedName & " | " & row.Detail)
                     Next
-                    Require(result.Rows.Count = 1 AndAlso result.Rows(0).State = "Staged" AndAlso String.IsNullOrEmpty(result.SessionWarning), "Driver integration not independently verified. No commit.")
+                    Require(result.Rows.Count = selected.Count AndAlso result.Rows.All(Function(row) row.State = "Staged") AndAlso String.IsNullOrEmpty(result.SessionWarning), "Driver integration not independently verified. No commit.")
                     DismNativeInventory.ChangeMount(rw, DismMountAction.SaveAndUnmount)
                     Require(OwnedMount(copy, mount, CUInt(index)) Is Nothing, "Test commit did not unmount.")
                     Log(report, "Only the test copy was committed.")
@@ -136,17 +180,22 @@ Namespace NativeSmoke
                     Require(ro IsNot Nothing AndAlso ro.Mode = 1 AndAlso ro.Status = 0, "Read-only verification mount failed.")
                     Dim records = DismNativeInventory.ReadMountedDrivers(ro)
                     Dim targetFolder = Path.Combine(mount, "Windows", "INF")
-                    If selected.CopyInfGraph Is Nothing Then
-                        ConfirmInstalled(records, targetFolder, selected.Details, selected.Fingerprint)
-                    Else
-                        For Each node In selected.CopyInfGraph.Nodes
-                            ConfirmInstalled(records, targetFolder, node.Details, node.InfSha256)
-                            Log(report, "Persisted CopyINF: " & node.RelativeInf)
-                        Next
-                    End If
+                    For Each candidate In selected
+                        If candidate.CopyInfGraph Is Nothing Then
+                            ConfirmInstalled(records, targetFolder, candidate.Details, candidate.Fingerprint)
+                        Else
+                            For Each node In candidate.CopyInfGraph.Nodes
+                                ConfirmInstalled(records, targetFolder, node.Details, node.InfSha256)
+                                Log(report, "Persisted CopyINF: " & node.RelativeInf)
+                            Next
+                        End If
+                    Next
                     DismNativeInventory.ChangeMount(ro, DismMountAction.DiscardAndUnmount)
                     Require(OwnedMount(copy, mount, CUInt(index)) Is Nothing, "Verification mount remains registered.")
                     Require(Digest(original) = originalHash, "Original WIM fingerprint changed.")
+                    For Each candidate In selected
+                        Log(report, "PASS: real scenario " & Scenario(candidate) & " | " & Path.GetFileName(candidate.InfPath))
+                    Next
                     Log(report, "PASS: committed driver verified after remount; original WIM unchanged.")
                     success = True
                 Catch ex As Exception

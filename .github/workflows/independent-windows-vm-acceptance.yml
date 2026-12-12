@@ -1,0 +1,39 @@
+name: Independent real Windows servicing VM acceptance
+on:
+  push:
+    branches: [feature/independent-net11-reimplementation]
+    paths:
+      - '.github/workflows/independent-windows-vm-acceptance.yml'
+      - 'tests/independent-native/Run-WindowsVmAcceptance.ps1'
+      - 'tests/independent-native/DismOfflineDriverTest.vb'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  servicing:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - name: Run actual offline Windows servicing on disposable VM
+        shell: pwsh
+        env:
+          TEST_ARCH: ${{ matrix.arch }}
+        run: ./tests/independent-native/Run-WindowsVmAcceptance.ps1 -ReportDirectory vm-acceptance-report
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: real-windows-servicing-${{ matrix.arch }}
+          path: vm-acceptance-report/
+          if-no-files-found: error
