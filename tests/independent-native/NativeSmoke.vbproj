@@ -28,5 +28,6 @@
     <Compile Include="../../independent/DismCopyInfGraph.vb" Link="DismCopyInfGraph.vb" />
     <Compile Include="../../independent/IndependentUpdateManifest.vb" Link="IndependentUpdateManifest.vb" />
     <Compile Include="../../independent/IndependentUpdateArchive.vb" Link="IndependentUpdateArchive.vb" />
+    <Compile Include="../../independent/IndependentUpdateState.vb" Link="IndependentUpdateState.vb" />
   </ItemGroup>
 </Project>
