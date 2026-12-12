@@ -116,6 +116,7 @@ Namespace IndependentDismGui
             cancellation.ThrowIfCancellationRequested()
             guard.Position = 0
             If Not String.Equals(Convert.ToHexString(SHA256.HashData(guard)), item.Fingerprint, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("INF changed after scanning. Rescan the source folder.")
+            DismInfDependencyAudit.Inspect(source, scan.Architecture, item.PackageAudit, cancellation).RequireValid()
             Dim actual = ReadInfDetails(session, source)
             If Not DismDriverStagePolicy.SameDetails(item.Details, actual, scan.Architecture) Then Throw New IOException("Driver identity or signature status changed. Rescan the source folder.")
             If actual.Package.BootCritical <> item.Details.Package.BootCritical OrElse Not String.Equals(DismCatalogTrust.ResolveCatalog(source, actual.Package.Catalog), DismCatalogTrust.ResolveCatalog(source, item.Details.Package.Catalog), StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Catalog identity or boot-critical state changed. Rescan.")
@@ -195,6 +196,7 @@ Namespace IndependentDismGui
                                                      Using isolated = OpenStageProjection(lease, scan, current, cancellation)
                                                          Dim stageSource = If(isolated Is Nothing, source, isolated.InfPath)
                                                          If isolated IsNot Nothing Then
+                                                             DismInfDependencyAudit.Inspect(stageSource, scan.Architecture, item.PackageAudit, cancellation).RequireValid()
                                                              Dim copyDetails = ReadInfDetails(session, stageSource)
                                                              If Not DismDriverStagePolicy.SameDetails(actual, copyDetails, scan.Architecture) OrElse actual.Package.BootCritical <> copyDetails.Package.BootCritical OrElse Not EqualPath(DismCatalogTrust.ResolveCatalog(stageSource, copyDetails.Package.Catalog), isolated.CatalogPath) Then Throw New IOException("Isolated INF metadata or CAT identity changed.")
                                                              isolated.CheckFileSet(cancellation)

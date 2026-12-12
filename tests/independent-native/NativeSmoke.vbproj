@@ -24,5 +24,6 @@
     <Compile Include="../../independent/DismDriverAdd.vb" Link="DismDriverAdd.vb" />
     <Compile Include="../../independent/DismCatalogTrust.vb" Link="DismCatalogTrust.vb" />
     <Compile Include="../../independent/DismDriverPackageAudit.vb" Link="DismDriverPackageAudit.vb" />
+    <Compile Include="../../independent/DismInfDependencyAudit.vb" Link="DismInfDependencyAudit.vb" />
   </ItemGroup>
 </Project>

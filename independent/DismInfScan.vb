@@ -226,12 +226,17 @@ Namespace IndependentDismGui
                                                      audit = DismCatalogTrust.AuditInf(inf, details.Package.Catalog)
                                                      If decision.Eligible AndAlso Not audit.Trusted Then decision = New DismInfDecision(audit.Status, audit.Detail, False)
                                                      If decision.Eligible AndAlso (architecture = 9UI OrElse architecture = 12UI) Then
-                                                         packageAudit = DismDriverPackageAudit.Audit(inf, details.Package.Catalog, cancellation, progress)
-                                                         If Not packageAudit.MatchesIdentity(Path.GetFileName(inf), fingerprint, audit.CatalogSha256) Then
-                                                             decision = New DismInfDecision("Package audit / review", "Selected INF/CAT trust or required package snapshot not established.", False)
-                                                         ElseIf packageAudit.UsesProjection Then
-                                                             decision = New DismInfDecision(decision.Status, decision.Reason & " Mixed OEM folder: only selected-CAT members will be copied to isolation; other files are excluded.", True)
-                                                         End If
+                                                         Using packageLease = DismDriverPackageAudit.OpenAudit(inf, details.Package.Catalog, cancellation, progress)
+                                                             packageAudit = packageLease.Result
+                                                             If Not packageAudit.MatchesIdentity(Path.GetFileName(inf), fingerprint, audit.CatalogSha256) Then
+                                                                 decision = New DismInfDecision("Package audit / review", "Selected INF/CAT trust or required package snapshot not established.", False)
+                                                             Else
+                                                                 Dim dependencies = DismInfDependencyAudit.Inspect(inf, architecture, packageAudit, cancellation)
+                                                                 dependencies.RequireValid()
+                                                                 packageLease.CheckFileSet(cancellation)
+                                                                 decision = New DismInfDecision(decision.Status, decision.Reason & " " & dependencies.Summary() & If(packageAudit.UsesProjection, " Mixed OEM folder: only selected-CAT members will be copied to isolation.", ""), True)
+                                                             End If
+                                                         End Using
                                                      End If
                                                  End If
                                                  If Not String.Equals(FingerprintInf(inf), fingerprint, StringComparison.Ordinal) Then Throw New IOException("The INF changed during inspection.")
