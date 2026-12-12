@@ -208,6 +208,7 @@ Namespace NativeSmoke
             TestSplit(image, args(2))
             TestSolidEsd(image, args(3))
             IndependentUpdateSmoke.Run()
+            IndependentUpdateArchiveSmoke.Run()
             DismMountSmoke.TestRecoveryPolicy()
             DismDriverSmoke.TestFilters()
             DismDriverSmoke.TestComparison()

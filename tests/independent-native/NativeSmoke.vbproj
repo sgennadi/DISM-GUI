@@ -27,5 +27,6 @@
     <Compile Include="../../independent/DismInfDependencyAudit.vb" Link="DismInfDependencyAudit.vb" />
     <Compile Include="../../independent/DismCopyInfGraph.vb" Link="DismCopyInfGraph.vb" />
     <Compile Include="../../independent/IndependentUpdateManifest.vb" Link="IndependentUpdateManifest.vb" />
+    <Compile Include="../../independent/IndependentUpdateArchive.vb" Link="IndependentUpdateArchive.vb" />
   </ItemGroup>
 </Project>
