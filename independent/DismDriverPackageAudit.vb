@@ -32,6 +32,40 @@ Namespace IndependentDismGui
         End Sub
     End Class
 
+    ' Retains the audit's file handles until the caller completes its operation.
+    ' This prevents ordinary writes or replacements of audited files, but does
+    ' not prove completeness of INF dependencies or prevent new file creation.
+    Friend NotInheritable Class DismPackageAuditLease
+        Implements IDisposable
+
+        Private ReadOnly root As String
+        Private ReadOnly files As String()
+        Private ReadOnly guards As List(Of FileStream)
+        Private closed As Boolean
+        Public ReadOnly Property Result As DismPackageAuditResult
+
+        Friend Sub New(root As String, files As String(), guards As List(Of FileStream), result As DismPackageAuditResult)
+            Me.root = root
+            Me.files = files
+            Me.guards = guards
+            Me.Result = result
+        End Sub
+
+        Public Sub CheckFileSet(cancellation As CancellationToken)
+            If closed Then Throw New ObjectDisposedException(NameOf(DismPackageAuditLease))
+            If Not DismDriverPackageAudit.CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package file set changed after audit.")
+        End Sub
+
+        Public Sub Dispose() Implements IDisposable.Dispose
+            If closed Then Return
+            closed = True
+            For i As Integer = guards.Count - 1 To 0 Step -1
+                guards(i).Dispose()
+            Next
+            guards.Clear()
+        End Sub
+    End Class
+
     ' Audits actual files in an isolated, single-INF source directory.
     ' Does not establish completeness of INF dependencies or kernel policy.
     Friend NotInheritable Class DismDriverPackageAudit
@@ -39,7 +73,7 @@ Namespace IndependentDismGui
         Private Const MaxDirectories As Integer = 4096
         Private Const MaxBytes As Long = 2147483648L
 
-        Private Shared Function CollectFiles(root As String, cancellation As CancellationToken) As String()
+        Friend Shared Function CollectFiles(root As String, cancellation As CancellationToken) As String()
             Dim pending As New Stack(Of DirectoryInfo)()
             pending.Push(New DirectoryInfo(root))
             Dim files As New List(Of String)()
@@ -70,6 +104,12 @@ Namespace IndependentDismGui
         End Function
 
         Public Shared Function Audit(inf As String, catalog As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As DismPackageAuditResult
+            Using lease = OpenAudit(inf, catalog, cancellation, progress)
+                Return lease.Result
+            End Using
+        End Function
+
+        Friend Shared Function OpenAudit(inf As String, catalog As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As DismPackageAuditLease
             cancellation.ThrowIfCancellationRequested()
             Dim source = Path.GetFullPath(inf)
             If Not String.Equals(Path.GetExtension(source), ".inf", StringComparison.OrdinalIgnoreCase) Then Throw New ArgumentException("Select an INF file.")
@@ -82,6 +122,7 @@ Namespace IndependentDismGui
             If files.Where(Function(file) String.Equals(Path.GetExtension(file), ".cat", StringComparison.OrdinalIgnoreCase)).Count() <> 1 Then Throw New IOException("Select a separate package directory containing exactly one CAT.")
             If Not files.Contains(source, StringComparer.OrdinalIgnoreCase) OrElse Not files.Contains(cat, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("INF or CAT is missing from the package directory.")
             Dim guards As New List(Of FileStream)()
+            Dim transferred As Boolean = False
             Try
                 Dim lockedBytes As Long = 0
                 For Each file In files
@@ -114,11 +155,15 @@ Namespace IndependentDismGui
                 If Not CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package directory changed during audit. Retry after stopping source modifications.")
                 guards(catalogIndex).Position = 0
                 If Not String.Equals(Convert.ToHexString(SHA256.HashData(guards(catalogIndex))), catHash, StringComparison.Ordinal) Then Throw New IOException("Catalog changed during audit.")
-                Return New DismPackageAuditResult(rows.AsReadOnly(), catHash)
+                Dim lease As New DismPackageAuditLease(root, files, guards, New DismPackageAuditResult(rows.AsReadOnly(), catHash))
+                transferred = True
+                Return lease
             Finally
-                For i As Integer = guards.Count - 1 To 0 Step -1
-                    guards(i).Dispose()
-                Next
+                If Not transferred Then
+                    For i As Integer = guards.Count - 1 To 0 Step -1
+                        guards(i).Dispose()
+                    Next
+                End If
             End Try
         End Function
     End Class
