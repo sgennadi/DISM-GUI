@@ -254,6 +254,30 @@ Namespace IndependentDismGui
             Return New WimDirectoryListing(entries.AsReadOnly(), truncated)
         End Function
 
+        ' Read-only startup probe: exercise the same initialization and
+        ' reviewed ABI gate as the archive worker, without opening an image.
+        Friend Shared Sub CheckRuntime()
+            SyncLock NativeGate
+                Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
+                If Not File.Exists(dll) Then Throw New FileNotFoundException("Architecture-specific wimlib DLL is not installed.", dll)
+                Dim library = NativeLibrary.Load(dll)
+                Try
+                    If Not SupportsStreamAbi(library) Then Throw New NotSupportedException("Unsupported wimlib stream ABI.")
+                    For Each name In New String() {"wimlib_open_wim", "wimlib_free", "wimlib_get_image_property", "wimlib_iterate_dir_tree", "wimlib_extract_paths", "wimlib_verify_wim", "wimlib_open_wim_with_progress", "wimlib_reference_resource_files"}
+                        NativeLibrary.GetExport(library, name)
+                    Next
+                    Dim init = Marshal.GetDelegateForFunctionPointer(Of GlobalInit)(NativeLibrary.GetExport(library, "wimlib_global_init"))
+                    Dim cleanup = Marshal.GetDelegateForFunctionPointer(Of GlobalCleanup)(NativeLibrary.GetExport(library, "wimlib_global_cleanup"))
+                    Dim errorText = Marshal.GetDelegateForFunctionPointer(Of GetErrorString)(NativeLibrary.GetExport(library, "wimlib_get_error_string"))
+                    Dim rc = init(ReadOnlyInitFlags)
+                    If rc <> 0 Then Throw NativeFailure("startup initialization", rc, errorText)
+                    cleanup()
+                Finally
+                    NativeLibrary.Free(library)
+                End Try
+            End SyncLock
+        End Sub
+
         Private Shared Function SupportsStreamAbi(library As IntPtr) As Boolean
             Dim address As IntPtr
             If Not NativeLibrary.TryGetExport(library, "wimlib_get_version", address) Then Return False

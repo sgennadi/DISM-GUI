@@ -158,3 +158,48 @@ $repeat = Invoke-DismInventoryWorker @('image',$wim) $true
 if ($repeat -ne $report) { throw 'DISM API repeated inventory changed' }
 if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash -ne $before) { throw 'DISM API changed the read-only fixture' }
 Write-Host 'PASS: direct DISM API image and mounted-image inventory, native error reporting, repeat query, unchanged source.'
+
+
+# Start the published GUI, not just its console/native worker. The challenge
+# is echoed only after a real window and a WinForms message loop respond.
+function Invoke-GuiHealth([string]$Executable, [string]$Challenge, [bool]$ExpectSuccess) {
+    $info = [Diagnostics.ProcessStartInfo]::new()
+    $info.FileName = $Executable
+    $info.WorkingDirectory = Split-Path -Parent $Executable
+    $info.UseShellExecute = $false
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    $info.CreateNoWindow = $true
+    $info.ArgumentList.Add('--internal-startup-health')
+    $info.ArgumentList.Add($Challenge)
+    $proc = [Diagnostics.Process]::new()
+    $proc.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $proc.Start()) { throw 'Cannot start GUI health worker.' }
+        $started = $true
+        $stdout = $proc.StandardOutput.ReadToEndAsync()
+        $stderr = $proc.StandardError.ReadToEndAsync()
+        if (-not $proc.WaitForExit(120000)) { throw 'GUI health timeout.' }
+        if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) { throw 'GUI health stream timeout.' }
+        if ($ExpectSuccess) {
+            $pattern = '^READY\|' + [regex]::Escape($Challenge) + '\|' + [regex]::Escape($env:TARGET_ARCH) + '\|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+\|([0-9]+)$'
+            if ($proc.ExitCode -ne 0 -or $stdout.Result.Trim() -cnotmatch $pattern) { throw "Published GUI startup failed: exit=$($proc.ExitCode) output=$($stdout.Result) error=$($stderr.Result)" }
+            Write-Host ('PASS: native libraries, main window and UI message loop ready; actual DeviceDpi=' + $Matches[1])
+        } else {
+            if ($proc.ExitCode -eq 0 -or $stdout.Result -match 'READY\|' -or $stderr.Result -notmatch 'Startup health failed:') { throw 'Invalid startup health unexpectedly succeeded or lacked its diagnostic.' }
+            Write-Host 'PASS: startup health rejects invalid request or missing runtime.'
+        }
+    } finally {
+        if ($started -and -not $proc.HasExited) { $proc.Kill($true); $proc.WaitForExit() }
+        $proc.Dispose()
+    }
+}
+$challenge = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+Invoke-GuiHealth $guiExe $challenge $true
+Invoke-GuiHealth $guiExe 'invalid' $false
+$withoutNative = Join-Path $work 'gui-without-native'
+New-Item -ItemType Directory -Path $withoutNative | Out-Null
+# Copy root application files only, leaving the verified native directory absent.
+Get-ChildItem -LiteralPath $guiOut -File | Copy-Item -Destination $withoutNative
+Invoke-GuiHealth (Join-Path $withoutNative 'DISM GUI Independent.exe') $challenge $false
