@@ -236,7 +236,7 @@ Namespace IndependentDismGui
                                                                  dependencyAudit = DismInfDependencyAudit.Inspect(inf, architecture, packageAudit, cancellation, Path.Combine(target, "Windows", "INF"))
                                                                  dependencyAudit.RequireValid(dependencyAudit.CopyInfReferences.Count > 0)
                                                                  If dependencyAudit.CopyInfReferences.Count > 0 Then
-                                                                     copyGraph = DismCopyInfGraph.Build(inf, details, packageAudit, dependencyAudit, architecture, Path.Combine(target, "Windows", "INF"), Function(path) ReadInfDetails(session, path), cancellation)
+                                                                     copyGraph = DismCopyInfGraph.Build(inf, details, packageLease, dependencyAudit, architecture, Path.Combine(target, "Windows", "INF"), Function(path) ReadInfDetails(session, path), cancellation)
                                                                      ValidateCopyGraphInventory(session, copyGraph, architecture, inventory, Path.Combine(target, "Windows", "INF"), cancellation)
                                                                  End If
                                                                  packageLease.CheckFileSet(cancellation)

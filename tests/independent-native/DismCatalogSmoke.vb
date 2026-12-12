@@ -60,6 +60,43 @@ Namespace NativeSmoke
                     writer.WriteByte(1)
                 End Using
                 Require(True, "disposing audit lease releases payload handles")
+                Dim childRoot = Path.Combine(root, "child")
+                Directory.CreateDirectory(childRoot)
+                Dim childInf = Path.Combine(childRoot, "child.inf")
+                Dim childCat = Path.Combine(childRoot, "child.cat")
+                File.Copy(inf, childInf)
+                File.Copy(cat, childCat)
+                File.Copy(payload, Path.Combine(childRoot, "child.sys"))
+                Using rootLease = DismDriverPackageAudit.OpenAudit(inf, cat, CancellationToken.None)
+                    Dim reused = rootLease.AuditDescendant(childInf, childCat, CancellationToken.None)
+                    Dim independent = DismDriverPackageAudit.Audit(childInf, childCat, CancellationToken.None)
+                    Require(reused.CatalogSha256 = independent.CatalogSha256 AndAlso reused.Rows.Count = independent.Rows.Count AndAlso reused.Rows.Zip(independent.Rows, Function(left, right) left.RelativePath = right.RelativePath AndAlso left.Sha256 = right.Sha256 AndAlso left.Trusted = right.Trusted).All(Function(equal) equal), "locked descendant audit matches independent CAT and hash results")
+                    Require(Not reused.AllPresentFilesTrusted, "shared digest snapshot does not transfer CAT trust")
+                    Dim locked As Boolean = False
+                    Try
+                        Using writer As New FileStream(childInf, FileMode.Append, FileAccess.Write, FileShare.Read)
+                            writer.WriteByte(1)
+                        End Using
+                    Catch ex As IOException
+                        locked = True
+                    End Try
+                    Require(locked, "root lease retains child locks")
+                    rootLease.CheckFileSet(CancellationToken.None)
+                End Using
+                Directory.Delete(childRoot, True)
+                Using stream = File.OpenRead(payload)
+                    Require(DismDriverPackageAudit.HashLocked(stream, CancellationToken.None) = Digest(payload), "cancellable hash matches SHA-256")
+                    Using cancelledHash As New CancellationTokenSource()
+                        cancelledHash.Cancel()
+                        Dim stopped As Boolean = False
+                        Try
+                            DismDriverPackageAudit.HashLocked(stream, cancelledHash.Token)
+                        Catch ex As OperationCanceledException
+                            stopped = True
+                        End Try
+                        Require(stopped, "cancellable hash honors cancellation")
+                    End Using
+                End Using
                 Dim original As New DismPackageAuditResult(New DismPackageAuditRow() {New DismPackageAuditRow("fixture.inf", True, "synthetic", New String("A"c, 64)), New DismPackageAuditRow("fixture.sys", True, "synthetic", New String("B"c, 64))}, New String("C"c, 64))
                 original.RequireUnchanged(original)
                 Require(original.MatchesIdentity("fixture.inf", New String("A"c, 64), New String("C"c, 64)), "snapshot binds INF and CAT hashes")

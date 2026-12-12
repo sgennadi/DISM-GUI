@@ -59,9 +59,11 @@ Namespace IndependentDismGui
 
         ' The caller holds the root package lease throughout. It locks all
         ' source files in the root subtree, including every linked package.
-        Friend Shared Function Build(rootInf As String, rootDetails As DismInfDetails, rootAudit As DismPackageAuditResult, rootDependencies As DismInfDependencyResult, architecture As UInteger, targetInfFolder As String, readDetails As Func(Of String, DismInfDetails), cancellation As CancellationToken) As DismCopyInfGraph
+        Friend Shared Function Build(rootInf As String, rootDetails As DismInfDetails, rootLease As DismPackageAuditLease, rootDependencies As DismInfDependencyResult, architecture As UInteger, targetInfFolder As String, readDetails As Func(Of String, DismInfDetails), cancellation As CancellationToken) As DismCopyInfGraph
             If rootDependencies Is Nothing Then Throw New IOException("Missing root dependency audit.")
             rootDependencies.RequireValid(True)
+            If rootLease Is Nothing Then Throw New ArgumentNullException(NameOf(rootLease))
+            rootLease.CheckFileSet(cancellation)
             Dim root = Path.GetDirectoryName(Path.GetFullPath(rootInf))
             Dim rootPath = Path.GetFullPath(rootInf)
             Dim nodes As New List(Of DismCopyInfNode)()
@@ -77,14 +79,11 @@ Namespace IndependentDismGui
                                Dim packageAudit As DismPackageAuditResult
                                Dim dependencies As DismInfDependencyResult
                                If String.Equals(full, rootPath, StringComparison.OrdinalIgnoreCase) Then
-                                   packageAudit = rootAudit
+                                   packageAudit = rootLease.Result
                                    dependencies = rootDependencies
                                Else
-                                   Using lease = DismDriverPackageAudit.OpenAudit(full, catalog, cancellation)
-                                       packageAudit = lease.Result
-                                       dependencies = DismInfDependencyAudit.Inspect(full, architecture, packageAudit, cancellation, targetInfFolder)
-                                       lease.CheckFileSet(cancellation)
-                                   End Using
+                                   packageAudit = rootLease.AuditDescendant(full, catalog, cancellation)
+                                   dependencies = DismInfDependencyAudit.Inspect(full, architecture, packageAudit, cancellation, targetInfFolder)
                                End If
                                Dim infRow = packageAudit.Rows.SingleOrDefault(Function(row) String.Equals(row.RelativePath, Path.GetFileName(full), StringComparison.OrdinalIgnoreCase))
                                If infRow Is Nothing OrElse Not packageAudit.MatchesIdentity(Path.GetFileName(full), infRow.Sha256, packageAudit.CatalogSha256) Then Throw New IOException("CopyINF package is not independently trusted: " & Path.GetFileName(full))
@@ -92,6 +91,7 @@ Namespace IndependentDismGui
                                nodes.Add(New DismCopyInfNode(Path.GetRelativePath(root, full), Path.GetFileName(catalog), infRow.Sha256, details, packageAudit, dependencies))
                                Return dependencies.CopyInfReferences
                            End Function, cancellation)
+            rootLease.CheckFileSet(cancellation)
             Return New DismCopyInfGraph(nodes.AsReadOnly())
         End Function
 
@@ -181,7 +181,7 @@ Namespace IndependentDismGui
                     End Using
                     Dim guard As New FileStream(output, FileMode.Open, FileAccess.Read, FileShare.Read)
                     projection.guards.Add(guard)
-                    If Not String.Equals(Convert.ToHexString(SHA256.HashData(guard)), pair.Value, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("CopyINF projection fingerprint mismatch: " & pair.Key)
+                    If Not String.Equals(DismDriverPackageAudit.HashLocked(guard, cancellation), pair.Value, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("CopyINF projection fingerprint mismatch: " & pair.Key)
                 Next
                 projection.CheckFileSet(cancellation)
                 success = True

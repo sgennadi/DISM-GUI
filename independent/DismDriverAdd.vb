@@ -193,7 +193,7 @@ Namespace IndependentDismGui
         Private Shared Function ReadReviewedCopyGraph(session As UInteger, item As DismInfCandidate, source As String, lease As DismPackageAuditLease, actual As DismInfDetails, architecture As UInteger, targetInfFolder As String, inventory As IReadOnlyList(Of DismDriverRecord), cancellation As CancellationToken) As DismCopyInfGraph
             Dim dependencies = DismInfDependencyAudit.Inspect(source, architecture, lease.Result, cancellation, targetInfFolder)
             item.DependencyAudit.RequireSameTarget(dependencies, True)
-            Dim graph = DismCopyInfGraph.Build(source, actual, lease.Result, dependencies, architecture, targetInfFolder, Function(path) ReadInfDetails(session, path), cancellation)
+            Dim graph = DismCopyInfGraph.Build(source, actual, lease, dependencies, architecture, targetInfFolder, Function(path) ReadInfDetails(session, path), cancellation)
             item.CopyInfGraph.RequireUnchanged(graph, architecture)
             ValidateCopyGraphInventory(session, graph, architecture, inventory, targetInfFolder, cancellation)
             lease.CheckFileSet(cancellation)
@@ -283,7 +283,7 @@ Namespace IndependentDismGui
                                                              Dim copyDetails = ReadInfDetails(session, projection.InfPath)
                                                              Using copyLease = DismDriverPackageAudit.OpenAudit(projection.InfPath, copyDetails.Package.Catalog, cancellation)
                                                                  Dim copyDependencies = DismInfDependencyAudit.Inspect(projection.InfPath, scan.Architecture, copyLease.Result, cancellation, targetInfFolder)
-                                                                 Dim copyGraph = DismCopyInfGraph.Build(projection.InfPath, copyDetails, copyLease.Result, copyDependencies, scan.Architecture, targetInfFolder, Function(path) ReadInfDetails(session, path), cancellation)
+                                                                 Dim copyGraph = DismCopyInfGraph.Build(projection.InfPath, copyDetails, copyLease, copyDependencies, scan.Architecture, targetInfFolder, Function(path) ReadInfDetails(session, path), cancellation)
                                                                  graph.RequireUnchanged(copyGraph, scan.Architecture, True)
                                                                  copyLease.CheckFileSet(cancellation)
                                                                  projection.CheckFileSet(cancellation)

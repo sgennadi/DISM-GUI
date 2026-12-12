@@ -391,13 +391,19 @@ Namespace IndependentDismGui
         End Function
 
         Private Sub UpdateAuditButton()
-            auditButton.Enabled = cancellation Is Nothing AndAlso HighlightedPackage() IsNot Nothing
+            Dim item = HighlightedPackage()
+            auditButton.Enabled = cancellation Is Nothing AndAlso item IsNot Nothing
+            auditButton.Text = If(item IsNot Nothing AndAlso item.PackageAudit IsNot Nothing, "Package details", "Audit package")
         End Sub
 
         Private Async Sub AuditSelectedPackage(sender As Object, e As EventArgs)
             If cancellation IsNot Nothing Then Return
             Dim item = HighlightedPackage()
             If item Is Nothing Then Return
+            If item.PackageAudit IsNot Nothing Then
+                ShowPackageAudit(item, item.PackageAudit, True)
+                Return
+            End If
             Dim catalog = item.Details.Package.Catalog
             Dim tokenSource As New CancellationTokenSource()
             cancellation = tokenSource
@@ -448,7 +454,7 @@ Namespace IndependentDismGui
             End If
         End Sub
 
-        Private Sub ShowPackageAudit(item As DismInfCandidate, report As DismPackageAuditResult)
+        Private Sub ShowPackageAudit(item As DismInfCandidate, report As DismPackageAuditResult, Optional scanSnapshot As Boolean = False)
             Using dialog As New Form() With {.Text = "Driver Studio - Package audit", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(1120, 650), .MinimumSize = New Size(640, 420)}
                 Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 4, .Padding = New Padding(12)}
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
@@ -456,8 +462,11 @@ Namespace IndependentDismGui
                 layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 Dim verified = report.Rows.Where(Function(entry) entry.Trusted).Count()
-                Dim summary As New Label() With {.AutoSize = True, .Text = verified & "/" & report.Rows.Count & " present files verified against the selected CAT. " & If(report.UsesProjection, "Mixed OEM folder: unverified members will be excluded from the isolated staging copy. ", "") & "Dependency completeness and target Windows kernel policy are not verified. No changes made."}
-                Dim info As New TextBox() With {.Dock = DockStyle.Fill, .ReadOnly = True, .Multiline = True, .WordWrap = False, .ScrollBars = ScrollBars.Horizontal, .Height = 62, .Text = item.InfPath & Environment.NewLine & "CAT SHA-256: " & report.CatalogSha256}
+                Dim summary As New Label() With {.AutoSize = True, .Text = If(scanSnapshot, "Scan snapshot (Refresh to recheck). ", "Current package audit. ") & verified & "/" & report.Rows.Count & " present files verified against the selected CAT. " & If(report.UsesProjection, "Unverified members are excluded from this CAT's projection. ", "") & "Dependency completeness and target kernel policy are not guaranteed. No changes made."}
+                Dim detailsText = item.InfPath & Environment.NewLine & "CAT SHA-256: " & report.CatalogSha256
+                If scanSnapshot AndAlso item.CopyInfGraph IsNot Nothing Then detailsText &= Environment.NewLine & "CopyINF graph: " & String.Join(", ", item.CopyInfGraph.Nodes.Select(Function(node) node.RelativeInf))
+                If scanSnapshot AndAlso item.DependencyAudit IsNot Nothing Then detailsText &= Environment.NewLine & "Target INF dependencies: " & String.Join(", ", item.DependencyAudit.TargetFiles.Keys)
+                Dim info As New TextBox() With {.Dock = DockStyle.Fill, .ReadOnly = True, .Multiline = True, .WordWrap = False, .ScrollBars = ScrollBars.Both, .Height = If(scanSnapshot, 90, 62), .Text = detailsText}
                 Dim table As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText}
                 For Each header In New String() {"Relative file", "CAT membership / trust", "SHA-256", "Detail"}
                     table.Columns.Add(header, header)

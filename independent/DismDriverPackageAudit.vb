@@ -94,6 +94,7 @@ Namespace IndependentDismGui
         Private ReadOnly guards As List(Of FileStream)
         Private ReadOnly infPath As String
         Private ReadOnly catPath As String
+        Private ReadOnly fingerprints As Dictionary(Of String, String)
         Private closed As Boolean
         Public ReadOnly Property Result As DismPackageAuditResult
 
@@ -104,12 +105,52 @@ Namespace IndependentDismGui
             Me.Result = result
             Me.infPath = infPath
             Me.catPath = catPath
+            fingerprints = New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase)
+            fingerprints.Add(catPath, result.CatalogSha256)
+            For Each row In result.Rows
+                fingerprints.Add(Path.GetFullPath(Path.Combine(root, row.RelativePath)), row.Sha256)
+            Next
+            If fingerprints.Count <> files.Length OrElse files.Any(Function(file) Not fingerprints.ContainsKey(file)) Then Throw New InvalidDataException("Package lease snapshot is incomplete.")
         End Sub
 
         Public Sub CheckFileSet(cancellation As CancellationToken)
             If closed Then Throw New ObjectDisposedException(NameOf(DismPackageAuditLease))
             If Not DismDriverPackageAudit.CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package file set changed after audit.")
         End Sub
+
+        ' Reuse only raw SHA-256 fingerprints while the original file handles
+        ' remain locked. Every child still gets independent CAT verification.
+        ' No cross-scan, cross-lease or timestamp-based trust caching.
+        Friend Function AuditDescendant(inf As String, catalog As String, cancellation As CancellationToken) As DismPackageAuditResult
+            If closed Then Throw New ObjectDisposedException(NameOf(DismPackageAuditLease))
+            cancellation.ThrowIfCancellationRequested()
+            Dim source = Path.GetFullPath(inf)
+            Dim childRoot = Path.GetDirectoryName(source)
+            Dim prefix = Path.TrimEndingDirectorySeparator(childRoot) & Path.DirectorySeparatorChar
+            Dim rootPrefix = Path.TrimEndingDirectorySeparator(root) & Path.DirectorySeparatorChar
+            If Not source.StartsWith(rootPrefix, StringComparison.OrdinalIgnoreCase) OrElse Not fingerprints.ContainsKey(source) OrElse Not String.Equals(Path.GetExtension(source), ".inf", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Child INF is outside the locked package snapshot.")
+            Dim childCat = DismCatalogTrust.ResolveCatalog(source, catalog)
+            If Not fingerprints.ContainsKey(childCat) Then Throw New IOException("Child CAT is missing from the locked package snapshot.")
+            DismCatalogTrust.RejectLinks(source)
+            DismCatalogTrust.RejectLinks(childCat)
+            Dim indices = Enumerable.Range(0, files.Length).Where(Function(i) files(i).StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToArray()
+            Dim catalogIndex = Array.FindIndex(files, Function(file) String.Equals(file, childCat, StringComparison.OrdinalIgnoreCase))
+            If catalogIndex < 0 OrElse Not indices.Contains(catalogIndex) Then Throw New IOException("Child CAT is outside its package directory.")
+            Dim mixed = indices.Where(Function(i) String.Equals(Path.GetExtension(files(i)), ".inf", StringComparison.OrdinalIgnoreCase)).Count() > 1 OrElse indices.Where(Function(i) String.Equals(Path.GetExtension(files(i)), ".cat", StringComparison.OrdinalIgnoreCase)).Count() > 1
+            Dim expectedCat = fingerprints(childCat)
+            If Not String.Equals(DismDriverPackageAudit.HashLocked(guards(catalogIndex), cancellation), expectedCat, StringComparison.Ordinal) Then Throw New IOException("Child CAT fingerprint changed.")
+            Dim rows As New List(Of DismPackageAuditRow)()
+            For Each i In indices
+                cancellation.ThrowIfCancellationRequested()
+                If i = catalogIndex Then Continue For
+                DismCatalogTrust.RejectLinks(files(i))
+                Dim membership = DismDriverPackageAudit.VerifyLockedMember(guards(i), files(i), childCat)
+                rows.Add(New DismPackageAuditRow(Path.GetRelativePath(childRoot, files(i)), membership.Trusted, membership.Detail, fingerprints(files(i))))
+            Next
+            cancellation.ThrowIfCancellationRequested()
+            If Not String.Equals(DismDriverPackageAudit.HashLocked(guards(catalogIndex), cancellation), expectedCat, StringComparison.Ordinal) Then Throw New IOException("Child CAT changed during verification.")
+            Return New DismPackageAuditResult(rows.AsReadOnly(), expectedCat, mixed)
+        End Function
 
         ' Copy only files authenticated by the selected CAT, never use trust
         ' from a different catalog to authorize payloads for this INF.
@@ -258,6 +299,35 @@ Namespace IndependentDismGui
             Return files.ToArray()
         End Function
 
+        Friend Shared Function VerifyLockedMember(guard As FileStream, file As String, cat As String) As DismCatalogResult
+            Try
+                Return DismCatalogTrust.VerifyMember(guard, file, cat)
+            Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is System.ComponentModel.Win32Exception OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is UnauthorizedAccessException
+                Return New DismCatalogResult("Member/CAT unverified", ex.Message, False)
+            End Try
+        End Function
+
+        ' Hash a locked file in bounded chunks so large payloads are cancellable.
+        Friend Shared Function HashLocked(stream As FileStream, cancellation As CancellationToken) As String
+            cancellation.ThrowIfCancellationRequested()
+            stream.Position = 0
+            Dim buffer = System.Buffers.ArrayPool(Of Byte).Shared.Rent(1048576)
+            Try
+                Using digest = IncrementalHash.CreateHash(HashAlgorithmName.SHA256)
+                    Do
+                        cancellation.ThrowIfCancellationRequested()
+                        Dim count = stream.Read(buffer, 0, 1048576)
+                        If count = 0 Then Exit Do
+                        digest.AppendData(buffer, 0, count)
+                    Loop
+                    cancellation.ThrowIfCancellationRequested()
+                    Return Convert.ToHexString(digest.GetHashAndReset())
+                End Using
+            Finally
+                System.Buffers.ArrayPool(Of Byte).Shared.Return(buffer)
+            End Try
+        End Function
+
         Public Shared Function Audit(inf As String, catalog As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As DismPackageAuditResult
             Using lease = OpenAudit(inf, catalog, cancellation, progress)
                 Return lease.Result
@@ -288,27 +358,20 @@ Namespace IndependentDismGui
                     lockedBytes += guard.Length
                 Next
                 Dim catalogIndex = Array.FindIndex(files, Function(file) String.Equals(file, cat, StringComparison.OrdinalIgnoreCase))
-                Dim catHash = Convert.ToHexString(SHA256.HashData(guards(catalogIndex)))
+                Dim catHash = HashLocked(guards(catalogIndex), cancellation)
                 Dim rows As New List(Of DismPackageAuditRow)()
                 For i As Integer = 0 To files.Length - 1
                     cancellation.ThrowIfCancellationRequested()
                     If i = catalogIndex Then Continue For
                     Dim relative = Path.GetRelativePath(root, files(i))
                     If progress IsNot Nothing Then progress.Report((i + 1) & "/" & files.Length & "  " & relative)
-                    Dim memberResult As DismCatalogResult
-                    Try
-                        memberResult = DismCatalogTrust.VerifyMember(guards(i), files(i), cat)
-                    Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is System.ComponentModel.Win32Exception OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is UnauthorizedAccessException
-                        memberResult = New DismCatalogResult("Member/CAT unverified", ex.Message, False)
-                    End Try
-                    guards(i).Position = 0
-                    Dim fingerprint = Convert.ToHexString(SHA256.HashData(guards(i)))
+                    Dim memberResult = VerifyLockedMember(guards(i), files(i), cat)
+                    Dim fingerprint = HashLocked(guards(i), cancellation)
                     rows.Add(New DismPackageAuditRow(relative, memberResult.Trusted, memberResult.Detail, fingerprint))
                 Next
                 cancellation.ThrowIfCancellationRequested()
                 If Not CollectFiles(root, cancellation).SequenceEqual(files, StringComparer.OrdinalIgnoreCase) Then Throw New IOException("Package directory changed during audit. Retry after stopping source modifications.")
-                guards(catalogIndex).Position = 0
-                If Not String.Equals(Convert.ToHexString(SHA256.HashData(guards(catalogIndex))), catHash, StringComparison.Ordinal) Then Throw New IOException("Catalog changed during audit.")
+                If Not String.Equals(HashLocked(guards(catalogIndex), cancellation), catHash, StringComparison.Ordinal) Then Throw New IOException("Catalog changed during audit.")
                 Dim lease As New DismPackageAuditLease(root, files, guards, New DismPackageAuditResult(rows.AsReadOnly(), catHash, mixed), source, cat)
                 transferred = True
                 Return lease
