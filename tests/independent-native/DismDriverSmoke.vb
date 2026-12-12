@@ -46,7 +46,8 @@ Namespace NativeSmoke
         End Sub
 
         Private Function Candidate(root As String, relative As String, detail As DismInfDetails, arch As UInteger) As DismInfCandidate
-            Return New DismInfCandidate(Path.Combine(root, relative), detail, New String("A"c, 64), DismDriverComparison.Evaluate(detail, arch, Array.Empty(Of DismInfDetails)()), New DismCatalogResult("Synthetic test trust", "Policy unit test only", True, New String("B"c, 64)))
+            Dim package As New DismPackageAuditResult(New DismPackageAuditRow() {New DismPackageAuditRow(Path.GetFileName(relative), True, "Policy test only", New String("A"c, 64))}, New String("B"c, 64))
+            Return New DismInfCandidate(Path.Combine(root, relative), detail, New String("A"c, 64), DismDriverComparison.Evaluate(detail, arch, Array.Empty(Of DismInfDetails)()), New DismCatalogResult("Synthetic test trust", "Policy unit test only", True, New String("B"c, 64)), package)
         End Function
 
         Private Sub ExpectStageRejected(scan As DismInfScanResult, selection As DismInfCandidate(), caption As String)
@@ -77,6 +78,13 @@ Namespace NativeSmoke
             Dim wrongHash As New DismInfCandidate(good.InfPath, good.Details, good.Fingerprint, good.Decision, New DismCatalogResult("Synthetic test trust", "test", True, New String("Z"c, 64)))
             Dim wrongHashScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {wrongHash}, 0)
             ExpectStageRejected(wrongHashScan, New DismInfCandidate() {wrongHash}, "invalid catalog fingerprint rejected")
+            Dim noPackage As New DismInfCandidate(good.InfPath, good.Details, good.Fingerprint, good.Decision, good.CatalogAudit)
+            Dim noPackageScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {noPackage}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(noPackageScan).Count = 0, "missing full package audit blocks automatic selection")
+            ExpectStageRejected(noPackageScan, New DismInfCandidate() {noPackage}, "trusted INF/CAT alone cannot authorize staging")
+            Dim changedPackage As New DismInfCandidate(good.InfPath, good.Details, New String("C"c, 64), good.Decision, good.CatalogAudit, good.PackageAudit)
+            Dim changedScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {changedPackage}, 0)
+            ExpectStageRejected(changedScan, New DismInfCandidate() {changedPackage}, "package snapshot must match the scanned INF fingerprint")
             DismDriverStagePolicy.ValidateSelection(uniqueScan, New DismInfCandidate() {good})
             Require(True, "unique reviewed selection accepted")
             Dim ambiguous As New DismInfScanResult(9UI, root, New DismInfCandidate() {good, duplicate}, 0)

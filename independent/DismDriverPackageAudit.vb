@@ -30,6 +30,23 @@ Namespace IndependentDismGui
             Me.CatalogSha256 = catalogSha256
             AllPresentFilesTrusted = rows.Count > 0 AndAlso rows.All(Function(item) item.Trusted)
         End Sub
+        Public Function MatchesIdentity(infName As String, infSha256 As String, catSha256 As String) As Boolean
+            If Not AllPresentFilesTrusted OrElse Not IsDigest(CatalogSha256) OrElse Not IsDigest(infSha256) OrElse Not IsDigest(catSha256) OrElse Not String.Equals(CatalogSha256, catSha256, StringComparison.OrdinalIgnoreCase) Then Return False
+            Dim paths As New HashSet(Of String)(StringComparer.OrdinalIgnoreCase)
+            Dim found As Boolean = False
+            For Each item In Rows
+                If String.IsNullOrWhiteSpace(item.RelativePath) OrElse Not IsDigest(item.Sha256) OrElse Not paths.Add(item.RelativePath) Then Return False
+                If String.Equals(item.RelativePath, infName, StringComparison.OrdinalIgnoreCase) Then
+                    found = String.Equals(item.Sha256, infSha256, StringComparison.OrdinalIgnoreCase)
+                End If
+            Next
+            Return found
+        End Function
+
+        Private Shared Function IsDigest(value As String) As Boolean
+            Return value IsNot Nothing AndAlso value.Length = 64 AndAlso value.All(Function(c) Uri.IsHexDigit(c))
+        End Function
+
         Public Sub RequireUnchanged(current As DismPackageAuditResult)
             If Not AllPresentFilesTrusted OrElse current Is Nothing OrElse Not current.AllPresentFilesTrusted Then Throw New IOException("Package audit did not establish trust for every present file.")
             If Not String.Equals(CatalogSha256, current.CatalogSha256, StringComparison.OrdinalIgnoreCase) OrElse Rows.Count <> current.Rows.Count Then Throw New IOException("Audited package changed. Audit it again before staging.")

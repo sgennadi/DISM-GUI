@@ -46,7 +46,7 @@ Namespace IndependentDismGui
             For Each group In groups
                 If group.Count() <> 1 Then Continue For
                 Dim item = group.First()
-                If item.Decision.Eligible AndAlso HasTrustedCatalog(item) AndAlso item.Details.Package.SignatureCode = 2 AndAlso Not item.Details.Package.BootCritical Then result.Add(item)
+                If item.Decision.Eligible AndAlso HasReviewedPackage(item) AndAlso item.Details.Package.SignatureCode = 2 AndAlso Not item.Details.Package.BootCritical Then result.Add(item)
             Next
             If result.Count > MaxBatch Then result.Clear()
             Return result.AsReadOnly()
@@ -54,6 +54,10 @@ Namespace IndependentDismGui
 
         Private Shared Function HasTrustedCatalog(item As DismInfCandidate) As Boolean
             Return item IsNot Nothing AndAlso item.CatalogAudit IsNot Nothing AndAlso item.CatalogAudit.Trusted AndAlso item.CatalogAudit.CatalogSha256 IsNot Nothing AndAlso item.CatalogAudit.CatalogSha256.Length = 64 AndAlso item.CatalogAudit.CatalogSha256.All(Function(c) Uri.IsHexDigit(c))
+        End Function
+
+        Private Shared Function HasReviewedPackage(item As DismInfCandidate) As Boolean
+            Return HasTrustedCatalog(item) AndAlso item.PackageAudit IsNot Nothing AndAlso item.PackageAudit.MatchesIdentity(Path.GetFileName(item.InfPath), item.Fingerprint, item.CatalogAudit.CatalogSha256)
         End Function
 
         Public Shared Sub ValidateSelection(scan As DismInfScanResult, selected As IReadOnlyList(Of DismInfCandidate))
@@ -68,7 +72,7 @@ Namespace IndependentDismGui
             For Each item In selected
                 If item Is Nothing OrElse Not scan.Candidates.Contains(item) OrElse item.Decision Is Nothing OrElse Not item.Decision.Eligible OrElse item.Details Is Nothing OrElse item.Details.Package Is Nothing Then Throw New InvalidOperationException("Selection contains an unverified candidate. Rescan first.")
                 Dim p = item.Details.Package
-                If p.InBox OrElse p.SignatureCode <> 2 OrElse Not HasTrustedCatalog(item) OrElse String.IsNullOrWhiteSpace(item.Fingerprint) OrElse Not names.Add(Path.GetFileName(p.OriginalFile)) OrElse Not paths.Add(item.InfPath) Then Throw New InvalidOperationException("Untrusted, unsigned, duplicate or ambiguous INF selection. Choose one verified package per original INF name.")
+                If p.InBox OrElse p.SignatureCode <> 2 OrElse Not HasReviewedPackage(item) OrElse String.IsNullOrWhiteSpace(item.Fingerprint) OrElse Not names.Add(Path.GetFileName(p.OriginalFile)) OrElse Not paths.Add(item.InfPath) Then Throw New InvalidOperationException("Untrusted, incomplete package audit, unsigned, duplicate or ambiguous INF selection. Choose one verified package per original INF name.")
             Next
         End Sub
 
@@ -96,10 +100,16 @@ Namespace IndependentDismGui
             Return source
         End Function
 
-        Private Shared Function OpenStageCatalog(item As DismInfCandidate, source As String) As FileStream
-            Dim cat = DismCatalogTrust.ResolveCatalog(source, item.Details.Package.Catalog)
-            DismCatalogTrust.RejectLinks(cat)
-            Return New FileStream(cat, FileMode.Open, FileAccess.Read, FileShare.Read)
+        Private Shared Function OpenReviewedPackage(item As DismInfCandidate, source As String, cancellation As CancellationToken) As DismPackageAuditLease
+            Dim lease = DismDriverPackageAudit.OpenAudit(source, item.Details.Package.Catalog, cancellation)
+            Try
+                item.PackageAudit.RequireUnchanged(lease.Result)
+                lease.CheckFileSet(cancellation)
+                Return lease
+            Catch
+                lease.Dispose()
+                Throw
+            End Try
         End Function
 
         Private Shared Function ValidateStageCandidate(session As UInteger, scan As DismInfScanResult, item As DismInfCandidate, source As String, guard As FileStream, installed As IReadOnlyList(Of DismDriverRecord), cancellation As CancellationToken) As DismInfDetails
@@ -158,8 +168,9 @@ Namespace IndependentDismGui
                                          For Each item In selected
                                              cancellation.ThrowIfCancellationRequested()
                                              Dim source = ResolveStagePath(scan, item, current)
-                                             Using guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read), catalogGuard As FileStream = OpenStageCatalog(item, source)
+                                             Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
                                                  ValidateStageCandidate(session, scan, item, source, guard, initial, cancellation)
+                                                 lease.CheckFileSet(cancellation)
                                              End Using
                                          Next
                                          For Each item In selected
@@ -170,12 +181,14 @@ Namespace IndependentDismGui
                                                  MatchMount(LoadMountRecords(), current)
                                                  Dim source = ResolveStagePath(scan, item, current)
                                                  Dim installed = LoadDriverPackages(session)
-                                                 Using guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read), catalogGuard As FileStream = OpenStageCatalog(item, source)
+                                                 Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
                                                      Dim actual = ValidateStageCandidate(session, scan, item, source, guard, installed, cancellation)
+                                                     lease.CheckFileSet(cancellation)
                                                      cancellation.ThrowIfCancellationRequested()
                                                      attempted = True
                                                      Dim hr = DismAddDriver(session, source, 0)
                                                      Check(hr, "DismAddDriver")
+                                                     lease.CheckFileSet(CancellationToken.None)
                                                      If hr <> 0 Then Throw New IOException("Unexpected DISM result 0x" & hr.ToString("X8", CultureInfo.InvariantCulture) & ". Inspect the mounted image.")
                                                      Dim published = VerifyStagedDriver(session, actual, scan.Architecture, installed)
                                                      MatchMount(LoadMountRecords(), current)

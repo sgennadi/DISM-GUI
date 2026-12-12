@@ -198,6 +198,7 @@ Namespace IndependentDismGui
                                              Dim fingerprint As String = ""
                                              Dim decision As DismInfDecision
                                              Dim audit As DismCatalogResult = Nothing
+                                             Dim packageAudit As DismPackageAuditResult = Nothing
                                              Try
                                                  RejectReparseAncestors(New FileInfo(inf).Directory)
                                                  If (File.GetAttributes(inf) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("INF path became a reparse point.")
@@ -224,12 +225,16 @@ Namespace IndependentDismGui
                                                      cancellation.ThrowIfCancellationRequested()
                                                      audit = DismCatalogTrust.AuditInf(inf, details.Package.Catalog)
                                                      If decision.Eligible AndAlso Not audit.Trusted Then decision = New DismInfDecision(audit.Status, audit.Detail, False)
+                                                     If decision.Eligible AndAlso (architecture = 9UI OrElse architecture = 12UI) Then
+                                                         packageAudit = DismDriverPackageAudit.Audit(inf, details.Package.Catalog, cancellation, progress)
+                                                         If Not packageAudit.MatchesIdentity(Path.GetFileName(inf), fingerprint, audit.CatalogSha256) Then decision = New DismInfDecision("Package audit / review", "Every present package file must be verified by its CAT and match the scanned INF/CAT fingerprints.", False)
+                                                     End If
                                                  End If
                                                  If Not String.Equals(FingerprintInf(inf), fingerprint, StringComparison.Ordinal) Then Throw New IOException("The INF changed during inspection.")
-                                             Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ArgumentException
+                                             Catch ex As Exception When TypeOf ex Is IOException OrElse TypeOf ex Is InvalidDataException OrElse TypeOf ex Is UnauthorizedAccessException OrElse TypeOf ex Is InvalidOperationException OrElse TypeOf ex Is ArgumentException OrElse TypeOf ex Is System.ComponentModel.Win32Exception
                                                  decision = New DismInfDecision("Read failed / review", ex.Message, False)
                                              End Try
-                                             candidates.Add(New DismInfCandidate(inf, details, fingerprint, decision, audit))
+                                             candidates.Add(New DismInfCandidate(inf, details, fingerprint, decision, audit, packageAudit))
                                          Next
                                          cancellation.ThrowIfCancellationRequested()
                                          MatchMount(LoadMountRecords(), current)

@@ -35,6 +35,42 @@ Namespace NativeSmoke
                 Require(result.Rows.All(Function(item) Not item.Trusted), "malformed catalog does not trust INF or SYS")
                 Require(result.CatalogSha256 = Digest(cat), "CAT fingerprint describes actual bytes")
                 Require(result.Rows.Single(Function(item) item.RelativePath = "fixture.sys").Sha256 = Digest(payload), "SYS fingerprint describes actual bytes")
+                Using lease = DismDriverPackageAudit.OpenAudit(inf, cat, CancellationToken.None)
+                    Dim locked As Boolean = False
+                    Try
+                        Using writer As New FileStream(payload, FileMode.Append, FileAccess.Write, FileShare.Read)
+                            writer.WriteByte(1)
+                        End Using
+                    Catch ex As IOException
+                        locked = True
+                    End Try
+                    Require(locked, "audit lease prevents payload writes")
+                    Dim added = Path.Combine(root, "added.bin")
+                    File.WriteAllBytes(added, New Byte() {1})
+                    Dim changed As Boolean = False
+                    Try
+                        lease.CheckFileSet(CancellationToken.None)
+                    Catch ex As IOException
+                        changed = True
+                    End Try
+                    Require(changed, "audit lease detects newly added package file")
+                    File.Delete(added)
+                End Using
+                Using writer As New FileStream(payload, FileMode.Append, FileAccess.Write, FileShare.Read)
+                    writer.WriteByte(1)
+                End Using
+                Require(True, "disposing audit lease releases payload handles")
+                Dim original As New DismPackageAuditResult(New DismPackageAuditRow() {New DismPackageAuditRow("fixture.inf", True, "synthetic", New String("A"c, 64)), New DismPackageAuditRow("fixture.sys", True, "synthetic", New String("B"c, 64))}, New String("C"c, 64))
+                original.RequireUnchanged(original)
+                Require(original.MatchesIdentity("fixture.inf", New String("A"c, 64), New String("C"c, 64)), "snapshot binds INF and CAT hashes")
+                Dim modified As New DismPackageAuditResult(New DismPackageAuditRow() {New DismPackageAuditRow("fixture.inf", True, "synthetic", New String("A"c, 64)), New DismPackageAuditRow("fixture.sys", True, "synthetic", New String("D"c, 64))}, New String("C"c, 64))
+                Dim rejected As Boolean = False
+                Try
+                    original.RequireUnchanged(modified)
+                Catch ex As IOException
+                    rejected = True
+                End Try
+                Require(rejected, "changed member digest blocks reviewed package")
                 Dim other = Path.Combine(root, "other.inf")
                 File.Copy(inf, other)
                 Dim blocked As Boolean = False
