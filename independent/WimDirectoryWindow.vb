@@ -30,7 +30,7 @@ Namespace IndependentDismGui
         Private ReadOnly status As New Label() With {.AutoSize = True, .Dock = DockStyle.Fill}
         Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .MultiSelect = False, .VirtualMode = True, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
 
-        Public Sub New(image As String, index As Integer)
+        Public Sub New(image As String, index As Integer, Optional autoLoad As Boolean = True)
             source = image
             imageIndex = index
             Text = "WIM 360 - Files - Index " & index
@@ -69,9 +69,11 @@ Namespace IndependentDismGui
             root.Controls.Add(hashOutput, 0, 3)
             root.Controls.Add(status, 0, 4)
             Me.Controls.Add(root)
-            AddHandler Shown, Async Sub(sender, e)
-                                  Await NavigateAsync("\")
-                              End Sub
+            If autoLoad Then
+                AddHandler Shown, Async Sub(sender, e)
+                                      Await NavigateAsync("\")
+                                  End Sub
+            End If
             AddHandler upButton.Click, Async Sub(sender, e)
                                            Dim pos = currentPath.LastIndexOf("\"c)
                                            Await NavigateAsync(If(pos <= 0, "\", currentPath.Substring(0, pos)))

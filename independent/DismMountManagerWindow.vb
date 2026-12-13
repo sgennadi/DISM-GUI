@@ -34,7 +34,7 @@ Namespace IndependentDismGui
         Private busy As Boolean
         Private ReadOnly administrator As Boolean
 
-        Public Sub New(source As String)
+        Public Sub New(source As String, Optional autoLoad As Boolean = True)
             Text = "Native Mount Manager - Microsoft DISM API"
             StartPosition = FormStartPosition.CenterParent
             AutoScaleMode = AutoScaleMode.Dpi
@@ -101,9 +101,11 @@ Namespace IndependentDismGui
                                             End Sub
             AddHandler cleanupButton.Click, AddressOf CleanupAsync
             AddHandler driversButton.Click, AddressOf OpenDriverInventory
-            AddHandler Shown, Async Sub(sender, e)
-                                  Await RefreshAsync()
-                              End Sub
+            If autoLoad Then
+                AddHandler Shown, Async Sub(sender, e)
+                                      Await RefreshAsync()
+                                  End Sub
+            End If
             AddHandler FormClosing, Sub(sender, e)
                                         If busy Then
                                             e.Cancel = True

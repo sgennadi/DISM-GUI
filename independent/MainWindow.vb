@@ -14,7 +14,7 @@ Namespace IndependentDismGui
         Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM, ESD or first SWM part"}
         Private ReadOnly output As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False}
         Private ReadOnly inspectButton As New Button() With {.Text = "Inspect image", .AutoSize = True}
-        Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Dock = DockStyle.Fill}
+        Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 130, .DropDownWidth = 160}
         Private ReadOnly mountManagerButton As New Button() With {.Text = "Mount Manager", .AutoSize = True}
         Private ReadOnly mountsButton As New Button() With {.Text = "Mounted images", .AutoSize = True}
         Private ReadOnly browseButton As New Button() With {.Text = "Browse...", .AutoSize = True}
@@ -26,42 +26,34 @@ Namespace IndependentDismGui
 
         Public Sub New()
             Text = "DISM GUI Independent - .NET 11"
-            MinimumSize = New Size(720, 460)
+            MinimumSize = New Size(640, 400)
             Size = New Size(1000, 680)
             StartPosition = FormStartPosition.CenterScreen
             AutoScaleMode = AutoScaleMode.Dpi
 
-            Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(12)}
+            Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(8)}
+            root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            Dim controls As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 5, .AutoSize = True}
-            controls.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-            controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            controls.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            controls.ColumnStyles.Add(New ColumnStyle(SizeType.Absolute, 110))
+            root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+            root.Controls.Add(imagePath, 0, 0)
+            Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
             engine.Items.AddRange(New Object() {"Auto", "DISM API", "DISM.exe", "wimlib"})
             engine.SelectedIndex = 0
-            controls.Controls.Add(imagePath, 0, 0)
-            controls.Controls.Add(browseButton, 1, 0)
-            controls.Controls.Add(inspectButton, 2, 0)
-            controls.Controls.Add(mountsButton, 3, 0)
-            controls.Controls.Add(engine, 4, 0)
-            root.Controls.Add(controls, 0, 0)
-            root.Controls.Add(output, 0, 1)
-            Dim footer As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 5}
-            footer.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            footer.Controls.Add(status, 0, 0)
-            footer.Controls.Add(wim360Button, 1, 0)
-            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            footer.Controls.Add(verifyButton, 2, 0)
-            footer.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            footer.Controls.Add(mountManagerButton, 3, 0)
-            footer.Controls.Add(copyButton, 4, 0)
-            root.Controls.Add(footer, 0, 2)
+            commands.Controls.Add(browseButton)
+            commands.Controls.Add(inspectButton)
+            commands.Controls.Add(engine)
+            commands.Controls.Add(mountsButton)
+            root.Controls.Add(commands, 0, 1)
+            root.Controls.Add(output, 0, 2)
+            Dim footer As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
+            footer.Controls.Add(wim360Button)
+            footer.Controls.Add(verifyButton)
+            footer.Controls.Add(mountManagerButton)
+            footer.Controls.Add(copyButton)
+            root.Controls.Add(footer, 0, 3)
+            root.Controls.Add(status, 0, 4)
             AddHandler copyButton.Click, Sub(sender, e)
                                              If output.TextLength > 0 Then
                                                  Try

@@ -25,30 +25,27 @@ Namespace IndependentDismGui
         Private thirdPartyCount As Integer
         Private criticalCount As Integer
 
-        Public Sub New(selected As DismMountRecord)
+        Public Sub New(selected As DismMountRecord, Optional autoLoad As Boolean = True)
             If selected Is Nothing Then Throw New ArgumentNullException(NameOf(selected))
             mount = selected
             Text = "Driver Studio - Mounted image inventory"
             StartPosition = FormStartPosition.CenterParent
             AutoScaleMode = AutoScaleMode.Dpi
             Size = New Size(1200, 700)
-            MinimumSize = New Size(720, 420)
-            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 4, .Padding = New Padding(12)}
+            MinimumSize = New Size(640, 400)
+            Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(8)}
+            layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            layout.Controls.Add(New Label() With {.Text = selected.MountPath & " | Index " & selected.ImageIndex & " | Read-only inventory", .Dock = DockStyle.Fill, .AutoSize = True}, 0, 0)
-            Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 4, .AutoSize = True}
-            filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100))
-            filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            filters.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))
-            filters.Controls.Add(searchBox, 0, 0)
-            filters.Controls.Add(inboxBox, 1, 0)
-            filters.Controls.Add(refreshButton, 2, 0)
-            filters.Controls.Add(compareButton, 3, 0)
-            layout.Controls.Add(filters, 0, 1)
+            layout.Controls.Add(New TextBox() With {.Text = selected.MountPath & " | Index " & selected.ImageIndex & " | Read-only inventory", .Dock = DockStyle.Fill, .ReadOnly = True, .TabStop = False}, 0, 0)
+            layout.Controls.Add(searchBox, 0, 1)
+            Dim filters As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
+            filters.Controls.Add(inboxBox)
+            filters.Controls.Add(refreshButton)
+            filters.Controls.Add(compareButton)
+            layout.Controls.Add(filters, 0, 2)
             For Each header In New String() {"Published INF", "Original INF path", "Provider", "Class", "Version", "Date", "Inbox", "Boot critical", "Signature code", "Catalog"}
                 grid.Columns.Add(New DataGridViewTextBoxColumn() With {.HeaderText = header, .Name = header, .SortMode = DataGridViewColumnSortMode.NotSortable})
             Next
@@ -56,8 +53,8 @@ Namespace IndependentDismGui
             grid.Columns(9).FillWeight = 140
             grid.Columns(6).FillWeight = 48
             grid.Columns(7).FillWeight = 65
-            layout.Controls.Add(grid, 0, 2)
-            layout.Controls.Add(status, 0, 3)
+            layout.Controls.Add(grid, 0, 3)
+            layout.Controls.Add(status, 0, 4)
             Me.Controls.Add(layout)
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
             AddHandler compareButton.Click, AddressOf OpenComparison
@@ -75,9 +72,11 @@ Namespace IndependentDismGui
             AddHandler refreshButton.Click, Async Sub(sender, e)
                                                 Await RefreshAsync()
                                             End Sub
-            AddHandler Shown, Async Sub(sender, e)
-                                  Await RefreshAsync()
-                              End Sub
+            If autoLoad Then
+                AddHandler Shown, Async Sub(sender, e)
+                                      Await RefreshAsync()
+                                  End Sub
+            End If
             AddHandler FormClosing, Sub(sender, e)
                                         If busy Then e.Cancel = True
                                     End Sub

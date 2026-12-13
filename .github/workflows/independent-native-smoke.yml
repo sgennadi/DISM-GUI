@@ -42,3 +42,10 @@ jobs:
           TARGET_RID: ${{ matrix.rid }}
           TARGET_ARCH: ${{ matrix.arch }}
         run: ./tests/independent-native/Run-Smoke.ps1
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: gui-layout-${{ matrix.arch }}
+          path: ui-layout-report/
+          if-no-files-found: warn
