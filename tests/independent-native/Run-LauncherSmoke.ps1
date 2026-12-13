@@ -154,6 +154,8 @@ try {
         }
     }
     Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
+    . (Join-Path $PSScriptRoot 'Run-HttpsLauncherSmoke.ps1')
+    Invoke-HttpsLauncherSmoke -Work $work -KeyFile $keyFile -Initial $initial -Update $update -Wrong $wrong -BadHealth $badHealth
 } finally {
     $publisher.Dispose()
     $outsider.Dispose()

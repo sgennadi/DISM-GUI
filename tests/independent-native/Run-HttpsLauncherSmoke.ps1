@@ -1,0 +1,201 @@
+# Dot-sourced by Run-LauncherSmoke.ps1. Uses the actual published launcher,
+# actual signed GUI archives and the production HttpClient/TLS validation path.
+function Invoke-HttpsLauncherSmoke {
+    param(
+        [Parameter(Mandatory)][string]$Work,
+        [Parameter(Mandatory)][string]$KeyFile,
+        [Parameter(Mandatory)][string]$Initial,
+        [Parameter(Mandatory)][string]$Update,
+        [Parameter(Mandatory)][string]$Wrong,
+        [Parameter(Mandatory)][string]$BadHealth
+    )
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+        throw 'Real TLS test requires a disposable GitHub-hosted Windows runner.'
+    }
+    $tlsWork = Join-Path $Work 'https-loopback'
+    New-PrivateDirectory $tlsWork
+    $rootKey = $null; $leafKey = $null; $rootCert = $null; $leafPublic = $null; $leafCert = $null
+    $server = $null; $trustAttempted = $false; $pfx = $null
+    try {
+        # Ephemeral TLS CA and server key are separate from the package publisher.
+        $rootKey = [Security.Cryptography.RSA]::Create(3072)
+        $leafKey = [Security.Cryptography.RSA]::Create(2048)
+        $hash = [Security.Cryptography.HashAlgorithmName]::SHA256
+        $padding = [Security.Cryptography.RSASignaturePadding]::Pkcs1
+        $rootRequest = [Security.Cryptography.X509Certificates.CertificateRequest]::new("CN=DISM GUI CI TLS $([guid]::NewGuid())",$rootKey,$hash,$padding)
+        $rootRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($true,$true,0,$true))
+        $rootRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyCertSign,$true))
+        $rootRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509SubjectKeyIdentifierExtension]::new($rootRequest.PublicKey,$false))
+        $now = [DateTimeOffset]::UtcNow
+        $rootCert = $rootRequest.CreateSelfSigned($now.AddMinutes(-10),$now.AddHours(3))
+        $leafRequest = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=localhost',$leafKey,$hash,$padding)
+        $leafRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509BasicConstraintsExtension]::new($false,$false,0,$true))
+        $leafRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509KeyUsageExtension]::new(([Security.Cryptography.X509Certificates.X509KeyUsageFlags]::DigitalSignature -bor [Security.Cryptography.X509Certificates.X509KeyUsageFlags]::KeyEncipherment),$true))
+        $oids = [Security.Cryptography.OidCollection]::new()
+        $null = $oids.Add([Security.Cryptography.Oid]::new('1.3.6.1.5.5.7.3.1'))
+        $leafRequest.CertificateExtensions.Add([Security.Cryptography.X509Certificates.X509EnhancedKeyUsageExtension]::new($oids,$false))
+        $san = [Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+        $san.AddDnsName('localhost')
+        $leafRequest.CertificateExtensions.Add($san.Build())
+        $serial = [Security.Cryptography.RandomNumberGenerator]::GetBytes(16)
+        $serial[0] = 1
+        $leafPublic = $leafRequest.Create($rootCert,$now.AddMinutes(-5),$now.AddHours(2),$serial)
+        $leafCert = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::CopyWithPrivateKey($leafPublic,$leafKey)
+        $pfx = Join-Path $tlsWork 'fixture-leaf.pfx'
+        $password = [guid]::NewGuid().ToString('N')
+        [IO.File]::WriteAllBytes($pfx,$leafCert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx,$password))
+        $rootFile = Join-Path $tlsWork 'fixture-root.cer'
+        [IO.File]::WriteAllBytes($rootFile,$rootCert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+        $modeFile = Join-Path $tlsWork 'mode'
+        $requestsFile = Join-Path $tlsWork 'requests'
+        [IO.File]::WriteAllText($modeFile,'valid')
+        [IO.File]::WriteAllText($requestsFile,'')
+
+        $serverInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $serverInfo.UseShellExecute = $false
+        $serverInfo.CreateNoWindow = $true
+        $serverInfo.RedirectStandardOutput = $true
+        $serverInfo.RedirectStandardError = $true
+        $serverInfo.Environment['FIXTURE_PFX_PASSWORD'] = $password
+        foreach ($arg in @('-NoProfile','-NonInteractive','-File',(Join-Path $PSScriptRoot 'Start-LoopbackHttpsFeed.ps1'),'-Workspace',$tlsWork,'-Architecture',$env:TARGET_ARCH,'-Pfx',$pfx,'-ValidPackage',$Update,'-WrongPackage',$Wrong,'-BadHealthPackage',$BadHealth)) {
+            $serverInfo.ArgumentList.Add($arg)
+        }
+        $server = [Diagnostics.Process]::Start($serverInfo)
+        $serverOut = $server.StandardOutput.ReadToEndAsync()
+        $serverErr = $server.StandardError.ReadToEndAsync()
+        $limit = [DateTime]::UtcNow.AddSeconds(45)
+        while (-not [IO.File]::Exists((Join-Path $tlsWork 'ready'))) {
+            if ($server.HasExited) { throw "HTTPS fixture exited: $($serverErr.GetAwaiter().GetResult())" }
+            if ([DateTime]::UtcNow -gt $limit) { throw 'HTTPS fixture startup timed out.' }
+            Start-Sleep -Milliseconds 100
+        }
+
+        $build = Join-Path $tlsWork 'online-build'
+        dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false "-p:IndependentPublisherKeyFile=$KeyFile" -p:IndependentInitialRelease=1.2.2 -p:IndependentFeedBase=https://localhost/stable/ -p:IndependentAutoUpdate=true -o $build
+        if ($LASTEXITCODE -ne 0) { throw 'HTTPS test launcher publish failed.' }
+        $install = Join-Path $tlsWork 'online-install'
+        New-PrivateDirectory $install
+        $exe = Join-Path $install 'DISM GUI Launcher.exe'
+        [IO.File]::Copy((Join-Path $build 'DISM GUI Launcher.exe'),$exe,$false)
+        Invoke-Launcher $exe @('--install',$Initial) $true '^INSTALLED\|1\.2\.2\|[0-9]+$'
+        Invoke-Launcher $exe @('--check-online') $false 'SSL|TLS|certificate|authentication|secure connection'
+        if (@(Get-Content -LiteralPath $requestsFile).Count -ne 0) { throw 'Untrusted TLS connection sent an HTTP request.' }
+        Write-Host 'PASS: unknown TLS CA rejected before HTTP request'
+
+        # Only the unique ephemeral CA is trusted, only in the disposable
+        # runner's current-user store. Never bypass certificate validation.
+        $trustAttempted = $true
+        certutil.exe -user -f -addstore Root $rootFile | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw 'Unable to trust ephemeral CI TLS CA.' }
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
+        try {
+            $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+            if ($store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$rootCert.Thumbprint,$false).Count -ne 1) { throw 'Fixture CA missing from trust store.' }
+        } finally { $store.Dispose() }
+
+        function Set-FeedMode([string]$Mode) {
+            [IO.File]::WriteAllText($modeFile,$Mode)
+            [IO.File]::WriteAllText($requestsFile,'')
+        }
+        function Assert-FeedRequests([string[]]$Names) {
+            $actual = @(Get-Content -LiteralPath $requestsFile)
+            $expected = @($Names | ForEach-Object { "/stable/$($env:TARGET_ARCH)/$_" })
+            if (($actual -join '|') -cne ($expected -join '|')) { throw "Unexpected HTTPS requests: $($actual -join ', '); expected: $($expected -join ', ')" }
+        }
+        $asset = "DISM-GUI-Independent-1.2.3-win-$($env:TARGET_ARCH).zip"
+        Set-FeedMode 'redirect'
+        Invoke-Launcher $exe @('--update-online') $false 'HTTP 302'
+        Assert-FeedRequests @('release.json')
+        Set-FeedMode 'wrong'
+        Invoke-Launcher $exe @('--update-online') $false 'Publisher signature verification failed'
+        Assert-FeedRequests @('release.json','release.sig')
+        Set-FeedMode 'corrupt'
+        Invoke-Launcher $exe @('--update-online') $false 'archive digest does not match'
+        Assert-FeedRequests @('release.json','release.sig',$asset)
+        Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.2$')
+        Set-FeedMode 'valid'
+        Invoke-Launcher $exe @('--check-online') $true '^AVAILABLE\|1\.2\.3$'
+        Assert-FeedRequests @('release.json','release.sig')
+        Set-FeedMode 'valid'
+        Invoke-Launcher $exe @('--update-online') $true '^UPDATED\|1\.2\.3\|[0-9]+$'
+        Assert-FeedRequests @('release.json','release.sig',$asset)
+        Invoke-Launcher $exe @('--health') $true '^HEALTHY\|1\.2\.3\|[0-9]+$'
+        Set-FeedMode 'valid'
+        Invoke-Launcher $exe @('--update-online') $true '^CURRENT\|1\.2\.3$'
+        Assert-FeedRequests @('release.json','release.sig')
+        Set-FeedMode 'badhealth'
+        Invoke-Launcher $exe @('--update-online') $false 'did not match the signed release identity'
+        Assert-FeedRequests @('release.json','release.sig',"DISM-GUI-Independent-1.2.4-win-$($env:TARGET_ARCH).zip")
+        Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
+        Set-FeedMode 'badhealth'
+        Invoke-Launcher $exe @('--update-online') $false 'recorded replay floor'
+        Assert-FeedRequests @('release.json','release.sig')
+        Write-Host 'PASS: real HTTPS signed update, redirect rejection, corrupt ZIP rejection, rollback and replay protection'
+
+        # A separate clean installation must update and open the real GUI
+        # automatically, with no explicit update or launch arguments.
+        $auto = Join-Path $tlsWork 'automatic-install'
+        New-PrivateDirectory $auto
+        $autoExe = Join-Path $auto 'DISM GUI Launcher.exe'
+        [IO.File]::Copy((Join-Path $build 'DISM GUI Launcher.exe'),$autoExe,$false)
+        Invoke-Launcher $autoExe @('--install',$Initial) $true '^INSTALLED\|1\.2\.2\|[0-9]+$'
+        Set-FeedMode 'valid'
+        $parent = [Diagnostics.Process]::new()
+        $parent.StartInfo = New-LaunchInfo $autoExe @()
+        $started = $false
+        $child = $null
+        try {
+            if (-not $parent.Start()) { throw 'Automatic HTTPS launcher did not start.' }
+            $started = $true
+            $stderr = $parent.StandardError.ReadToEndAsync()
+            $ready = $parent.StandardOutput.ReadLineAsync()
+            if (-not $ready.Wait(180000) -or $ready.Result -cnotmatch '^SESSION\|([0-9]+)\|([0-9]+)$') { throw 'Updated GUI session did not become ready.' }
+            $childId = [int]$Matches[1]
+            $actual = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$childId"
+            $expectedExe = [IO.Path]::GetFullPath((Join-Path $auto "state/versions/$($env:TARGET_ARCH)/1.2.3/DISM GUI Independent.exe"))
+            if ($null -eq $actual -or $actual.ParentProcessId -ne $parent.Id -or $actual.ExecutablePath -ine $expectedExe) { throw 'Automatic launch did not start the updated GUI.' }
+            $child = [Diagnostics.Process]::GetProcessById($childId)
+            Assert-FeedRequests @('release.json','release.sig',$asset)
+            Invoke-Launcher $autoExe @('--status') $false 'Launcher blocked:'
+            if (-not $child.CloseMainWindow() -or -not $child.WaitForExit(15000)) { throw 'Updated GUI did not close gracefully.' }
+            if (-not $parent.WaitForExit(15000) -or $parent.ExitCode -ne 0) { throw 'Automatic launcher did not finish cleanly.' }
+            if (-not $stderr.Wait(10000) -or $stderr.Result.Trim().Length -ne 0) { throw 'Unexpected automatic update error.' }
+        } finally {
+            if ($started -and -not $parent.HasExited) { $parent.Kill($true); $parent.WaitForExit() }
+            if ($null -ne $child) { $child.Dispose() }
+            $parent.Dispose()
+        }
+        Invoke-Launcher $autoExe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
+        Write-Host 'PASS: no-argument launcher downloaded signed release via TLS, activated it and opened the updated GUI'
+    } finally {
+        try {
+            if ($null -ne $server) {
+                if (-not $server.HasExited) { $server.Kill($true); $server.WaitForExit() }
+                $server.Dispose()
+            }
+        } finally {
+            try {
+                if ($null -ne $rootCert -and $trustAttempted) {
+                    # Remove only this uniquely generated certificate.
+                    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
+                    try {
+                        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+                        $present = $store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$rootCert.Thumbprint,$false).Count
+                    } finally { $store.Dispose() }
+                    if ($present -gt 0) {
+                        certutil.exe -user -f -delstore Root $rootCert.Thumbprint | Out-Null
+                        if ($LASTEXITCODE -ne 0) { throw 'Failed to remove ephemeral CI TLS CA.' }
+                    }
+                    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
+                    try {
+                        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+                        if ($store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$rootCert.Thumbprint,$false).Count -ne 0) { throw 'Ephemeral TLS CA remains trusted.' }
+                    } finally { $store.Dispose() }
+                }
+            } finally {
+                foreach ($object in @($leafCert,$leafPublic,$rootCert,$leafKey,$rootKey)) { if ($null -ne $object) { $object.Dispose() } }
+                if ($null -ne $pfx -and [IO.File]::Exists($pfx)) { [IO.File]::Delete($pfx) }
+            }
+        }
+    }
+}
