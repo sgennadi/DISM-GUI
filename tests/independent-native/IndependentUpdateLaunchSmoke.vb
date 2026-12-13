@@ -88,6 +88,21 @@ Namespace NativeSmoke
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(nextVersion) AndAlso journal.State.Pending Is Nothing, "real candidate health confirms activation journal")
                     End Using
+                    Dim pinnedKey = publisher.ExportSubjectPublicKeyInfo()
+                    Dim confirmedDirectory As String
+                    Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                        confirmed.CheckPayload(CancellationToken.None)
+                        confirmedDirectory = confirmed.ReleaseDirectory
+                        Require(confirmed.ReleaseVersion.Equals(nextVersion) AndAlso confirmed.Architecture = architecture, "confirmed slot reauthenticated from persisted signed proof")
+                        Dim blocked As Boolean = False
+                        Try
+                            Using writer As New FileStream(Path.Combine(confirmedDirectory, IndependentUpdateArchive.ExecutableName), FileMode.Open, FileAccess.Write, FileShare.Read)
+                            End Using
+                        Catch ex As IOException
+                            blocked = True
+                        End Try
+                        Require(blocked, "confirmed executable locked while launcher lease is held")
+                    End Using
                     Dim wrongVersion As New Version(1, 2, 4)
                     Dim second = MakeRelease(root, gui, architecture, wrongVersion, nextVersion, publisher)
                     Dim rejected As Boolean
@@ -119,6 +134,54 @@ Namespace NativeSmoke
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(nextVersion) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(cancelledVersion), "cancelled startup trial rolls back and preserves replay floor")
                     End Using
+                    Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                        Require(confirmed.ReleaseVersion.Equals(nextVersion) AndAlso confirmed.ReleaseDirectory = confirmedDirectory, "rollback opens only authenticated confirmed version, not failed newer slots")
+                    End Using
+                    Dim proofDirectory = IndependentUpdateProof.ProofDirectory(root, architecture, nextVersion)
+                    Dim signaturePath = Path.Combine(proofDirectory, "release.sig")
+                    Dim validSignature = File.ReadAllBytes(signaturePath)
+                    Dim changedSignature = CType(validSignature.Clone(), Byte())
+                    changedSignature(0) = CByte(changedSignature(0) Xor 1)
+                    File.WriteAllBytes(signaturePath, changedSignature)
+                    Try
+                        rejected = False
+                        Try
+                            Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                            End Using
+                        Catch ex As SecurityException
+                            rejected = True
+                        End Try
+                        Require(rejected, "tampered persisted signature blocks confirmed slot")
+                    Finally
+                        File.WriteAllBytes(signaturePath, validSignature)
+                    End Try
+                    Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                        confirmed.CheckPayload(CancellationToken.None)
+                    End Using
+                    File.Delete(signaturePath)
+                    rejected = False
+                    Try
+                        Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                        End Using
+                    Catch ex As FileNotFoundException
+                        rejected = True
+                    End Try
+                    Require(rejected, "missing persisted proof blocks confirmed slot")
+                    File.WriteAllBytes(signaturePath, validSignature)
+                    Dim confirmedExe = Path.Combine(confirmedDirectory, IndependentUpdateArchive.ExecutableName)
+                    Using writer As New FileStream(confirmedExe, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                        Dim old = writer.ReadByte()
+                        writer.Position = 0
+                        writer.WriteByte(CByte(old Xor 1))
+                    End Using
+                    rejected = False
+                    Try
+                        Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                        End Using
+                    Catch ex As SecurityException
+                        rejected = True
+                    End Try
+                    Require(rejected, "tampered confirmed executable rejected despite valid signed proof")
                     Require(File.ReadAllBytes(oldExe)(0) = 7, "real trial never overwrites previous executable")
                 End Using
             Finally

@@ -48,6 +48,11 @@ Namespace NativeSmoke
                 Reject(Sub() IndependentUpdateManifest.Verify(altered, signature, key, current, "x64"), "modified signed manifest rejected")
                 Reject(Sub() IndependentUpdateManifest.Verify(manifest, signature, key, New Version(1, 2, 3), "x64"), "same-version replay rejected")
                 Reject(Sub() IndependentUpdateManifest.Verify(manifest, signature, key, New Version(1, 3, 0), "x64"), "downgrade rejected")
+                Dim confirmed = IndependentUpdateManifest.VerifyConfirmed(manifest, signature, key, New Version(1, 2, 3), "x64")
+                Require(confirmed.ReleaseVersion.Equals(approved.ReleaseVersion), "exact confirmed release can be independently reauthenticated")
+                Reject(Sub() IndependentUpdateManifest.VerifyConfirmed(manifest, signature, key, current, "x64"), "confirmed verification rejects another signed version")
+                Reject(Sub() IndependentUpdateManifest.VerifyConfirmed(manifest, signature, key, New Version(1, 2, 3), "arm64"), "confirmed verification rejects wrong architecture")
+                Reject(Sub() IndependentUpdateManifest.VerifyConfirmed(manifest, signature, attacker.ExportSubjectPublicKeyInfo(), New Version(1, 2, 3), "x64"), "confirmed verification rejects untrusted publisher")
                 Reject(Sub() IndependentUpdateManifest.Verify(manifest, signature, key, current, "arm64"), "wrong architecture rejected")
                 For Each invalid In New String() {
                     json.Replace("""stable""", """preview""", StringComparison.Ordinal),

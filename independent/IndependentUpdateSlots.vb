@@ -231,6 +231,11 @@ Namespace IndependentDismGui
                 ' or reusing it if verification or journal publication fails.
                 payload = IndependentUpdatePayloadLease.Open(manifest, archivePath, candidate, cancellation)
                 payload.CheckFileSet(cancellation)
+                ' Publish the signed proof before the pending state becomes
+                ' durable. A crash can leave an orphan, never a confirmed
+                ' release without its authentication material.
+                IndependentUpdateProof.Save(Path.GetFullPath(protectedRoot), manifest, archivePath, cancellation)
+                payload.CheckFileSet(cancellation)
                 cancellation.ThrowIfCancellationRequested()
                 journal.BeginTrial(manifest, runningVersion)
                 Dim trial As New IndependentUpdateTrial(journal, payload, manifest.ReleaseVersion, candidate, previous)

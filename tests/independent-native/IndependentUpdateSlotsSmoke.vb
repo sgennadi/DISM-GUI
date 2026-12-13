@@ -78,9 +78,9 @@ Namespace NativeSmoke
                     Require(File.ReadAllBytes(oldExe)(0) = 7 AndAlso Directory.Exists(failedSlot), "rollback preserves original and failed slot for diagnosis")
                     Dim altered = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
                     Dim alteredInfo As New FileInfo(altered)
-                    Dim priorAcl = FileSystemAclExtensions.GetAccessControl(alteredInfo)
                     Dim weakAcl = FileSystemAclExtensions.GetAccessControl(alteredInfo)
-                    weakAcl.AddAccessRule(New FileSystemAccessRule(New SecurityIdentifier(WellKnownSidType.WorldSid, Nothing), FileSystemRights.WriteData, AccessControlType.Allow))
+                    Dim outsiderRule As New FileSystemAccessRule(New SecurityIdentifier(WellKnownSidType.WorldSid, Nothing), FileSystemRights.WriteData, AccessControlType.Allow)
+                    weakAcl.AddAccessRule(outsiderRule)
                     FileSystemAclExtensions.SetAccessControl(alteredInfo, weakAcl)
                     Try
                         Dim rejectedAcl As Boolean = False
@@ -92,8 +92,15 @@ Namespace NativeSmoke
                         End Try
                         Require(rejectedAcl, "signed bytes in outsider-writable release file rejected")
                     Finally
-                        FileSystemAclExtensions.SetAccessControl(alteredInfo, priorAcl)
+                        Dim restored = FileSystemAclExtensions.GetAccessControl(alteredInfo)
+                        restored.RemoveAccessRuleSpecific(outsiderRule)
+                        FileSystemAclExtensions.SetAccessControl(alteredInfo, restored)
                     End Try
+                    IndependentUpdateAccess.RequireFile(altered)
+                    Using clean = IndependentUpdatePayloadLease.Open(first.Manifest, first.Archive, failedSlot, CancellationToken.None)
+                        clean.CheckFileSet(CancellationToken.None)
+                    End Using
+                    Require(True, "restored signed payload accepted before tamper test")
                     Using writer As New FileStream(altered, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
                         Dim old = writer.ReadByte()
                         writer.Position = 0

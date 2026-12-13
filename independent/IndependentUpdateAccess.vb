@@ -45,6 +45,7 @@ Namespace IndependentDismGui
         End Sub
 
         Friend Shared Sub RequireDirectory(pathValue As String, Optional protectedRoot As Boolean = False)
+            CheckPath(pathValue)
             Dim full = Path.GetFullPath(pathValue)
             CheckPath(full)
             Dim folder As New DirectoryInfo(full)
@@ -54,6 +55,7 @@ Namespace IndependentDismGui
         End Sub
 
         Friend Shared Sub RequireFile(pathValue As String)
+            CheckPath(pathValue)
             Dim full = Path.GetFullPath(pathValue)
             CheckPath(full)
             Dim info As New FileInfo(full)
@@ -64,6 +66,7 @@ Namespace IndependentDismGui
         End Sub
 
         Friend Shared Sub CreatePrivateRoot(pathValue As String)
+            CheckPath(pathValue)
             Dim full = Path.GetFullPath(pathValue)
             CheckPath(full)
             If File.Exists(full) OrElse Directory.Exists(full) Then Throw New SecurityException("Update state root already exists.")

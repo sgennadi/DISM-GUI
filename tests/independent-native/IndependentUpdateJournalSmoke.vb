@@ -36,9 +36,9 @@ Namespace NativeSmoke
             IndependentUpdateAccess.CreatePrivateRoot(root)
             Try
                 Dim outsider As New SecurityIdentifier(WellKnownSidType.WorldSid, Nothing)
-                Dim originalAcl = FileSystemAclExtensions.GetAccessControl(New DirectoryInfo(root))
                 Dim relaxed = FileSystemAclExtensions.GetAccessControl(New DirectoryInfo(root))
-                relaxed.AddAccessRule(New FileSystemAccessRule(outsider, FileSystemRights.ReadAndExecute, AccessControlType.Allow))
+                Dim outsiderRule As New FileSystemAccessRule(outsider, FileSystemRights.ReadAndExecute, AccessControlType.Allow)
+                relaxed.AddAccessRule(outsiderRule)
                 FileSystemAclExtensions.SetAccessControl(New DirectoryInfo(root), relaxed)
                 Try
                     Reject(Sub()
@@ -46,8 +46,14 @@ Namespace NativeSmoke
                                End Using
                            End Sub, "journal rejects root with outsider access")
                 Finally
-                    FileSystemAclExtensions.SetAccessControl(New DirectoryInfo(root), originalAcl)
+                    ' SetAccessControl on an unchanged security snapshot is
+                    ' a no-op; explicitly remove the injected ACE instead.
+                    Dim restored = FileSystemAclExtensions.GetAccessControl(New DirectoryInfo(root))
+                    restored.RemoveAccessRuleSpecific(outsiderRule)
+                    FileSystemAclExtensions.SetAccessControl(New DirectoryInfo(root), restored)
                 End Try
+                IndependentUpdateAccess.RequireDirectory(root, True)
+                Require(True, "original protected root ACL restored")
                 Using publisher = RSA.Create(3072)
                     Dim oldVersion As New Version(1, 0, 0)
                     Dim trial = SignedVersion(publisher, "1.1.0")
@@ -86,9 +92,9 @@ Namespace NativeSmoke
                         Require(journal.State.Confirmed.Equals(following.ReleaseVersion), "confirmed version persists after restart")
                     End Using
                     Dim stateFile As New FileInfo(Path.Combine(root, "activation.state"))
-                    Dim originalFileAcl = FileSystemAclExtensions.GetAccessControl(stateFile)
                     Dim relaxedFileAcl = FileSystemAclExtensions.GetAccessControl(stateFile)
-                    relaxedFileAcl.AddAccessRule(New FileSystemAccessRule(outsider, FileSystemRights.WriteData, AccessControlType.Allow))
+                    Dim fileRule As New FileSystemAccessRule(outsider, FileSystemRights.WriteData, AccessControlType.Allow)
+                    relaxedFileAcl.AddAccessRule(fileRule)
                     FileSystemAclExtensions.SetAccessControl(stateFile, relaxedFileAcl)
                     Try
                         Reject(Sub()
@@ -96,8 +102,12 @@ Namespace NativeSmoke
                                    End Using
                                End Sub, "journal rejects outsider-writable state file")
                     Finally
-                        FileSystemAclExtensions.SetAccessControl(stateFile, originalFileAcl)
+                        Dim restored = FileSystemAclExtensions.GetAccessControl(stateFile)
+                        restored.RemoveAccessRuleSpecific(fileRule)
+                        FileSystemAclExtensions.SetAccessControl(stateFile, restored)
                     End Try
+                    IndependentUpdateAccess.RequireFile(stateFile.FullName)
+                    Require(True, "original journal ACL restored")
                     File.WriteAllText(Path.Combine(root, "activation.state"), "corrupt")
                     Reject(Sub()
                                Using broken = IndependentUpdateJournal.Open(root)

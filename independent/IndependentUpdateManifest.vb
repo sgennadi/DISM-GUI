@@ -21,14 +21,26 @@ Namespace IndependentDismGui
         Public ReadOnly Property AssetName As String
         Public ReadOnly Property ArchiveLength As Long
         Private ReadOnly archiveDigest As Byte()
+        Private ReadOnly signedManifest As Byte()
+        Private ReadOnly detachedSignature As Byte()
 
-        Private Sub New(releaseVersion As Version, architecture As String, assetName As String, archiveLength As Long, digest As Byte())
+        Private Sub New(releaseVersion As Version, architecture As String, assetName As String, archiveLength As Long, digest As Byte(), signedBytes As Byte(), signature As Byte())
             Me.ReleaseVersion = releaseVersion
             Me.Architecture = architecture
             Me.AssetName = assetName
             Me.ArchiveLength = archiveLength
             archiveDigest = CType(digest.Clone(), Byte())
+            signedManifest = CType(signedBytes.Clone(), Byte())
+            detachedSignature = CType(signature.Clone(), Byte())
         End Sub
+
+        Friend Function CopySignedManifest() As Byte()
+            Return CType(signedManifest.Clone(), Byte())
+        End Function
+
+        Friend Function CopyDetachedSignature() As Byte()
+            Return CType(detachedSignature.Clone(), Byte())
+        End Function
 
         Private Shared Function ReadString(fields As Dictionary(Of String, JsonElement), name As String) As String
             Dim element As JsonElement
@@ -59,6 +71,16 @@ Namespace IndependentDismGui
         End Function
 
         Friend Shared Function Verify(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), currentVersion As Version, expectedArchitecture As String) As IndependentUpdateManifest
+            Return VerifyCore(manifest, signature, trustedPublisherSpki, currentVersion, expectedArchitecture, False)
+        End Function
+
+        ' Re-authenticate only the exact already-confirmed release. This does
+        ' not authorize installing an old release or reset the replay floor.
+        Friend Shared Function VerifyConfirmed(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), confirmedVersion As Version, expectedArchitecture As String) As IndependentUpdateManifest
+            Return VerifyCore(manifest, signature, trustedPublisherSpki, confirmedVersion, expectedArchitecture, True)
+        End Function
+
+        Private Shared Function VerifyCore(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), currentVersion As Version, expectedArchitecture As String, exactVersion As Boolean) As IndependentUpdateManifest
             If manifest Is Nothing OrElse manifest.Length = 0 OrElse manifest.Length > MaxManifestBytes OrElse signature Is Nothing OrElse signature.Length < 384 OrElse signature.Length > 1024 OrElse trustedPublisherSpki Is Nothing OrElse trustedPublisherSpki.Length = 0 OrElse trustedPublisherSpki.Length > 4096 Then Throw New SecurityException("Signed release metadata or trusted publisher key is unavailable.")
             If currentVersion Is Nothing OrElse currentVersion.Build < 0 OrElse Not IsArchitecture(expectedArchitecture) Then Throw New SecurityException("Invalid installed release identity.")
             ' Snapshot mutable caller buffers before signature verification.
@@ -88,7 +110,11 @@ Namespace IndependentDismGui
                     If Not String.Equals(architecture, expectedArchitecture, StringComparison.Ordinal) Then Throw New SecurityException("Release architecture mismatch.")
                     Dim version = ParseReleaseVersion(ReadString(fields, "version"))
                     Dim installed = New Version(currentVersion.Major, currentVersion.Minor, currentVersion.Build)
-                    If version.CompareTo(installed) <= 0 Then Throw New SecurityException("Replay, downgrade or same-version release rejected.")
+                    If exactVersion Then
+                        If Not version.Equals(installed) Then Throw New SecurityException("Signed release does not match the confirmed journal version.")
+                    ElseIf version.CompareTo(installed) <= 0 Then
+                        Throw New SecurityException("Replay, downgrade or same-version release rejected.")
+                    End If
                     Dim asset = ReadString(fields, "asset")
                     Dim expectedAsset = ProductId & "-" & version.ToString(3) & "-win-" & architecture & ".zip"
                     If Not String.Equals(asset, expectedAsset, StringComparison.Ordinal) Then Throw New SecurityException("Release asset name does not match signed identity.")
@@ -102,7 +128,7 @@ Namespace IndependentDismGui
                     Catch ex As FormatException
                         Throw New SecurityException("Invalid release SHA-256.", ex)
                     End Try
-                    Return New IndependentUpdateManifest(version, architecture, asset, length, digest)
+                    Return New IndependentUpdateManifest(version, architecture, asset, length, digest, signedBytes, detached)
                 End Using
             Catch ex As JsonException
                 Throw New SecurityException("Invalid signed release JSON.", ex)
