@@ -4,6 +4,8 @@ Imports System.IO
 Imports System.IO.Compression
 Imports System.Runtime.InteropServices
 Imports System.Security
+Imports System.Security.AccessControl
+Imports System.Security.Principal
 Imports System.Security.Cryptography
 Imports System.Text
 Imports System.Text.Json
@@ -35,6 +37,7 @@ Namespace NativeSmoke
             Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
             Dim executableHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Environment.ProcessPath)))
             Dim original = Path.Combine(root, "versions", architecture, "1.0.0")
+            IndependentUpdateAccess.CreatePrivateRoot(root)
             Directory.CreateDirectory(original)
             Dim oldExe = Path.Combine(original, IndependentUpdateArchive.ExecutableName)
             File.WriteAllBytes(oldExe, New Byte() {7})
@@ -74,6 +77,23 @@ Namespace NativeSmoke
                     End Using
                     Require(File.ReadAllBytes(oldExe)(0) = 7 AndAlso Directory.Exists(failedSlot), "rollback preserves original and failed slot for diagnosis")
                     Dim altered = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
+                    Dim alteredInfo As New FileInfo(altered)
+                    Dim priorAcl = FileSystemAclExtensions.GetAccessControl(alteredInfo)
+                    Dim weakAcl = FileSystemAclExtensions.GetAccessControl(alteredInfo)
+                    weakAcl.AddAccessRule(New FileSystemAccessRule(New SecurityIdentifier(WellKnownSidType.WorldSid, Nothing), FileSystemRights.WriteData, AccessControlType.Allow))
+                    FileSystemAclExtensions.SetAccessControl(alteredInfo, weakAcl)
+                    Try
+                        Dim rejectedAcl As Boolean = False
+                        Try
+                            Using lease = IndependentUpdatePayloadLease.Open(first.Manifest, first.Archive, failedSlot, CancellationToken.None)
+                            End Using
+                        Catch ex As SecurityException
+                            rejectedAcl = True
+                        End Try
+                        Require(rejectedAcl, "signed bytes in outsider-writable release file rejected")
+                    Finally
+                        FileSystemAclExtensions.SetAccessControl(alteredInfo, priorAcl)
+                    End Try
                     Using writer As New FileStream(altered, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
                         Dim old = writer.ReadByte()
                         writer.Position = 0

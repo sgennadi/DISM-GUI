@@ -106,9 +106,11 @@ Namespace IndependentDismGui
             Dim volume As New DriveInfo(Path.GetPathRoot(root))
             If volume.DriveType <> DriveType.Fixed OrElse Not String.Equals(volume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Throw New SecurityException("Update journal requires local NTFS.")
             RejectAncestors(New DirectoryInfo(root))
+            IndependentUpdateAccess.RequireDirectory(root, True)
             statePath = Path.Combine(root, "activation.state")
             Dim lockPath = Path.Combine(root, "activation.lock")
             RejectExistingLink(lockPath)
+            If File.Exists(lockPath) Then IndependentUpdateAccess.RequireFile(lockPath)
             guard = New FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None)
         End Sub
 
@@ -116,6 +118,7 @@ Namespace IndependentDismGui
             Dim result As New IndependentUpdateJournal(protectedDirectory)
             Try
                 RejectExistingLink(result.statePath)
+                IndependentUpdateAccess.RequireFile(result.statePath)
                 Using stream As New FileStream(result.statePath, FileMode.Open, FileAccess.Read, FileShare.Read)
                     If stream.Length < 1 OrElse stream.Length > 512 Then Throw New SecurityException("Invalid persisted update journal size.")
                     Dim bytes(CInt(stream.Length) - 1) As Byte
@@ -152,7 +155,9 @@ Namespace IndependentDismGui
         Private Sub Persist(nextState As IndependentUpdateState, initial As Boolean)
             If closed Then Throw New ObjectDisposedException(NameOf(IndependentUpdateJournal))
             RejectAncestors(New DirectoryInfo(root))
+            IndependentUpdateAccess.RequireDirectory(root, True)
             RejectExistingLink(statePath)
+            If Not initial Then IndependentUpdateAccess.RequireFile(statePath)
             Dim temp = Path.Combine(root, "activation-" & Guid.NewGuid().ToString("N") & ".tmp")
             Dim owned As Boolean = False
             Try
@@ -162,6 +167,7 @@ Namespace IndependentDismGui
                     stream.Write(bytes, 0, bytes.Length)
                     stream.Flush(True)
                 End Using
+                IndependentUpdateAccess.RequireFile(temp)
                 If initial Then
                     File.Move(temp, statePath, False)
                 Else

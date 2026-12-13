@@ -2,6 +2,8 @@ Option Strict On
 Imports System
 Imports System.IO
 Imports System.Security
+Imports System.Security.AccessControl
+Imports System.Security.Principal
 Imports System.Security.Cryptography
 Imports System.Text
 Imports System.Text.Json
@@ -31,8 +33,21 @@ Namespace NativeSmoke
 
         Public Sub Run()
             Dim root = Path.Combine(Path.GetTempPath(), "update-journal-" & Guid.NewGuid().ToString("N"))
-            Directory.CreateDirectory(root)
+            IndependentUpdateAccess.CreatePrivateRoot(root)
             Try
+                Dim outsider As New SecurityIdentifier(WellKnownSidType.WorldSid, Nothing)
+                Dim originalAcl = FileSystemAclExtensions.GetAccessControl(New DirectoryInfo(root))
+                Dim relaxed = FileSystemAclExtensions.GetAccessControl(New DirectoryInfo(root))
+                relaxed.AddAccessRule(New FileSystemAccessRule(outsider, FileSystemRights.ReadAndExecute, AccessControlType.Allow))
+                FileSystemAclExtensions.SetAccessControl(New DirectoryInfo(root), relaxed)
+                Try
+                    Reject(Sub()
+                               Using unsafeJournal = IndependentUpdateJournal.Provision(root, "x64", New Version(1, 0, 0))
+                               End Using
+                           End Sub, "journal rejects root with outsider access")
+                Finally
+                    FileSystemAclExtensions.SetAccessControl(New DirectoryInfo(root), originalAcl)
+                End Try
                 Using publisher = RSA.Create(3072)
                     Dim oldVersion As New Version(1, 0, 0)
                     Dim trial = SignedVersion(publisher, "1.1.0")
@@ -70,6 +85,19 @@ Namespace NativeSmoke
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(following.ReleaseVersion), "confirmed version persists after restart")
                     End Using
+                    Dim stateFile As New FileInfo(Path.Combine(root, "activation.state"))
+                    Dim originalFileAcl = FileSystemAclExtensions.GetAccessControl(stateFile)
+                    Dim relaxedFileAcl = FileSystemAclExtensions.GetAccessControl(stateFile)
+                    relaxedFileAcl.AddAccessRule(New FileSystemAccessRule(outsider, FileSystemRights.WriteData, AccessControlType.Allow))
+                    FileSystemAclExtensions.SetAccessControl(stateFile, relaxedFileAcl)
+                    Try
+                        Reject(Sub()
+                                   Using unsafeJournal = IndependentUpdateJournal.Open(root)
+                                   End Using
+                               End Sub, "journal rejects outsider-writable state file")
+                    Finally
+                        FileSystemAclExtensions.SetAccessControl(stateFile, originalFileAcl)
+                    End Try
                     File.WriteAllText(Path.Combine(root, "activation.state"), "corrupt")
                     Reject(Sub()
                                Using broken = IndependentUpdateJournal.Open(root)

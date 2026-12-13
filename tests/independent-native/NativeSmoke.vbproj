@@ -33,5 +33,6 @@
     <Compile Include="../../independent/IndependentUpdateSlots.vb" Link="IndependentUpdateSlots.vb" />
     <Compile Include="../../independent/IndependentUpdatePe.vb" Link="IndependentUpdatePe.vb" />
     <Compile Include="../../independent/IndependentUpdateHealth.vb" Link="IndependentUpdateHealth.vb" />
+    <Compile Include="../../independent/IndependentUpdateAccess.vb" Link="IndependentUpdateAccess.vb" />
   </ItemGroup>
 </Project>

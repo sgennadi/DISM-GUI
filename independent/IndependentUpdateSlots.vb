@@ -10,7 +10,7 @@ Imports System.Threading
 Namespace IndependentDismGui
     ' The caller must provision a protected NTFS installation root.
     ' This lease checks the actual extracted bytes and holds file handles.
-    ' It does not execute payloads or establish the trust of the root ACL.
+    ' It checks the slot ACL, but does not establish the trust of an installer-selected parent chain or execute payloads.
     Friend NotInheritable Class IndependentUpdatePayloadLease
         Implements IDisposable
 
@@ -33,21 +33,25 @@ Namespace IndependentDismGui
         End Sub
 
         Private Shared Function ReadTree(root As String, cancellation As CancellationToken) As Dictionary(Of String, Boolean)
-            CheckDirectory(New DirectoryInfo(root))
+            IndependentUpdateAccess.RequireDirectory(root)
             Dim pending As New Stack(Of DirectoryInfo)()
             pending.Push(New DirectoryInfo(root))
             Dim found As New Dictionary(Of String, Boolean)(StringComparer.Ordinal)
             While pending.Count > 0
                 cancellation.ThrowIfCancellationRequested()
                 Dim folder = pending.Pop()
-                If (folder.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Reparse point in release payload.")
+                IndependentUpdateAccess.RequireDirectory(folder.FullName)
                 For Each entry In folder.EnumerateFileSystemInfos()
                     cancellation.ThrowIfCancellationRequested()
                     If (entry.Attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Reparse point in release payload.")
                     Dim relative = Path.GetRelativePath(root, entry.FullName).Replace(Path.DirectorySeparatorChar, "/"c)
                     Dim isDirectory = (entry.Attributes And FileAttributes.Directory) <> 0
                     If Not found.TryAdd(relative, isDirectory) OrElse found.Count > 16384 Then Throw New SecurityException("Release payload entry limit exceeded.")
-                    If isDirectory Then pending.Push(New DirectoryInfo(entry.FullName))
+                    If isDirectory Then
+                        pending.Push(New DirectoryInfo(entry.FullName))
+                    Else
+                        IndependentUpdateAccess.RequireFile(entry.FullName)
+                    End If
                 Next
             End While
             Return found
@@ -209,13 +213,15 @@ Namespace IndependentDismGui
                 Dim pending = journal.State.BeginTrial(manifest, runningVersion)
                 Dim slots = Path.Combine(Path.GetFullPath(protectedRoot), "versions", pending.Architecture)
                 If Not Directory.Exists(slots) Then Throw New DirectoryNotFoundException("Version storage has not been provisioned.")
-                IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(slots))
+                IndependentUpdateAccess.RequireDirectory(Path.GetDirectoryName(slots))
+                IndependentUpdateAccess.RequireDirectory(slots)
                 Dim previous = Path.Combine(slots, pending.Confirmed.ToString(3))
                 Dim candidate = Path.Combine(slots, pending.Pending.ToString(3))
                 If Not Directory.Exists(previous) Then Throw New IOException("Previous confirmed release slot is missing.")
-                IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(previous))
+                IndependentUpdateAccess.RequireDirectory(previous)
                 Dim previousExe = Path.Combine(previous, IndependentUpdateArchive.ExecutableName)
                 If Not File.Exists(previousExe) OrElse (File.GetAttributes(previousExe) And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Previous release executable is unavailable.")
+                IndependentUpdateAccess.RequireFile(previousExe)
                 If Directory.Exists(candidate) OrElse File.Exists(candidate) Then Throw New SecurityException("Candidate slot already exists; refusing to reuse or overwrite it.")
                 Using staging = IndependentUpdateArchive.Stage(manifest, archivePath, slots, cancellation)
                     cancellation.ThrowIfCancellationRequested()
