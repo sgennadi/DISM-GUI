@@ -29,7 +29,7 @@ Namespace NativeSmoke
             End Using
             Dim bytes = File.ReadAllBytes(archivePath)
             Dim manifest = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(New With {.schema = 1, .product = IndependentUpdateManifest.ProductId, .channel = "stable", .architecture = architecture, .version = version, .asset = name, .bytes = bytes.Length, .sha256 = Convert.ToHexString(SHA256.HashData(bytes))}))
-            Return (archivePath, IndependentUpdateManifest.VerifyConfirmed(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), Version.Parse(version), architecture))
+            Return (archivePath, IndependentUpdateManifest.VerifyConfirmed(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), Global.System.Version.Parse(version), architecture))
         End Function
 
         Public Sub Run()
