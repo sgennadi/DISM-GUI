@@ -22,6 +22,8 @@
     <Compile Include="../independent/IndependentUpdateSlots.vb" Link="IndependentUpdateSlots.vb" />
     <Compile Include="../independent/IndependentUpdateState.vb" Link="IndependentUpdateState.vb" />
     <Compile Include="../independent/IndependentGuiLaunch.vb" Link="IndependentGuiLaunch.vb" />
+    <Compile Include="../independent/IndependentUpdateFeed.vb" Link="IndependentUpdateFeed.vb" />
+    <AssemblyMetadata Include="IndependentFeedBase" Value="$(IndependentFeedBase)" Condition="'$(IndependentFeedBase)' != ''" />
     <AssemblyMetadata Include="IndependentInitialRelease" Value="$(IndependentInitialRelease)" />
     <EmbeddedResource Include="$(IndependentPublisherKeyFile)" LogicalName="Independent.Publisher.spki" Condition="'$(IndependentPublisherKeyFile)' != ''" />
   </ItemGroup>

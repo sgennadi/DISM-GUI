@@ -102,6 +102,8 @@ try {
     Invoke-Launcher $exe @('--update',$badHealth) $false 'did not match the signed release identity'
     Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
     Invoke-Launcher $exe @('--health') $true '^HEALTHY\|1\.2\.3\|[0-9]+$'
+    Invoke-Launcher $exe @('--check-online') $false 'Online update feed is not configured'
+    Invoke-Launcher $exe @('--update-online') $false 'Online update feed is not configured'
     Invoke-Launcher $exe @('--update',$update) $false 'Replay, downgrade or same-version release rejected'
     Invoke-Launcher $exe @('--launch','arbitrary.exe') $false 'Unexpected launcher arguments'
     # Real long-running window through the separate launcher executable.

@@ -131,12 +131,14 @@ Namespace IndependentDismGui
         Public ReadOnly Property ReleaseDirectory As String
         Public ReadOnly Property ReleaseVersion As Version
         Public ReadOnly Property Architecture As String
+        Public ReadOnly Property HighWater As Version
 
         Private Sub New(root As String, journal As IndependentUpdateJournal, payload As IndependentUpdatePayloadLease)
             Me.journal = journal
             Me.payload = payload
             ReleaseVersion = journal.State.Confirmed
             Architecture = journal.State.Architecture
+            HighWater = journal.State.HighWater
             ReleaseDirectory = Path.Combine(root, "versions", Architecture, ReleaseVersion.ToString(3))
         End Sub
 

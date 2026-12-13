@@ -71,16 +71,22 @@ Namespace IndependentDismGui
         End Function
 
         Friend Shared Function Verify(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), currentVersion As Version, expectedArchitecture As String) As IndependentUpdateManifest
-            Return VerifyCore(manifest, signature, trustedPublisherSpki, currentVersion, expectedArchitecture, False)
+            Return VerifyCore(manifest, signature, trustedPublisherSpki, currentVersion, expectedArchitecture, False, False)
         End Function
 
         ' Re-authenticate only the exact already-confirmed release. This does
         ' not authorize installing an old release or reset the replay floor.
         Friend Shared Function VerifyConfirmed(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), confirmedVersion As Version, expectedArchitecture As String) As IndependentUpdateManifest
-            Return VerifyCore(manifest, signature, trustedPublisherSpki, confirmedVersion, expectedArchitecture, True)
+            Return VerifyCore(manifest, signature, trustedPublisherSpki, confirmedVersion, expectedArchitecture, True, False)
         End Function
 
-        Private Shared Function VerifyCore(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), currentVersion As Version, expectedArchitecture As String, exactVersion As Boolean) As IndependentUpdateManifest
+        ' Read a signed feed entry that may refer to the currently installed
+        ' version. This does not authorize a same-version installation.
+        Friend Shared Function VerifyFeed(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), currentVersion As Version, expectedArchitecture As String) As IndependentUpdateManifest
+            Return VerifyCore(manifest, signature, trustedPublisherSpki, currentVersion, expectedArchitecture, False, True)
+        End Function
+
+        Private Shared Function VerifyCore(manifest As Byte(), signature As Byte(), trustedPublisherSpki As Byte(), currentVersion As Version, expectedArchitecture As String, exactVersion As Boolean, allowCurrent As Boolean) As IndependentUpdateManifest
             If manifest Is Nothing OrElse manifest.Length = 0 OrElse manifest.Length > MaxManifestBytes OrElse signature Is Nothing OrElse signature.Length < 384 OrElse signature.Length > 1024 OrElse trustedPublisherSpki Is Nothing OrElse trustedPublisherSpki.Length = 0 OrElse trustedPublisherSpki.Length > 4096 Then Throw New SecurityException("Signed release metadata or trusted publisher key is unavailable.")
             If currentVersion Is Nothing OrElse currentVersion.Build < 0 OrElse Not IsArchitecture(expectedArchitecture) Then Throw New SecurityException("Invalid installed release identity.")
             ' Snapshot mutable caller buffers before signature verification.
@@ -112,7 +118,7 @@ Namespace IndependentDismGui
                     Dim installed = New Version(currentVersion.Major, currentVersion.Minor, currentVersion.Build)
                     If exactVersion Then
                         If Not version.Equals(installed) Then Throw New SecurityException("Signed release does not match the confirmed journal version.")
-                    ElseIf version.CompareTo(installed) <= 0 Then
+                    ElseIf version.CompareTo(installed) < 0 OrElse (Not allowCurrent AndAlso version.Equals(installed)) Then
                         Throw New SecurityException("Replay, downgrade or same-version release rejected.")
                     End If
                     Dim asset = ReadString(fields, "asset")

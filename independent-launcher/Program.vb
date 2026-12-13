@@ -85,12 +85,47 @@ Namespace IndependentDismLauncher
             Return If(initial, IndependentUpdateManifest.VerifyConfirmed(signed, signature, key, expected, architecture), IndependentUpdateManifest.Verify(signed, signature, key, expected, architecture))
         End Function
 
+        Private Function FeedBase() As Uri
+            Dim metadata = Assembly.GetExecutingAssembly().GetCustomAttributes(Of AssemblyMetadataAttribute)().SingleOrDefault(Function(item) item.Key = "IndependentFeedBase")
+            If metadata Is Nothing OrElse String.IsNullOrEmpty(metadata.Value) Then Return Nothing
+            Return IndependentUpdateFeed.ValidateBase(metadata.Value)
+        End Function
+
+        Private Sub RunOnline(root As String, architecture As String, key As Byte(), feed As Uri, installUpdate As Boolean)
+            If feed Is Nothing Then Throw New SecurityException("Online update feed is not configured in this launcher build.")
+            Dim current As Version
+            Dim highWater As Version
+            Using confirmed = IndependentConfirmedRelease.Open(root, key, CancellationToken.None)
+                If confirmed.Architecture <> architecture Then Throw New SecurityException("Installed release architecture mismatch.")
+                current = confirmed.ReleaseVersion
+                highWater = confirmed.HighWater
+            End Using
+            Using client = IndependentUpdateFeed.CreateClient()
+                Dim approved = IndependentUpdateFeed.Check(client, feed, architecture, current, highWater, key, CancellationToken.None)
+                If approved Is Nothing Then
+                    WriteLine(Console.OpenStandardOutput(), "CURRENT|" & current.ToString(3))
+                    Return
+                End If
+                If Not installUpdate Then
+                    WriteLine(Console.OpenStandardOutput(), "AVAILABLE|" & approved.ReleaseVersion.ToString(3))
+                    Return
+                End If
+                Dim archive = IndependentUpdateFeed.Download(client, feed, approved, root, CancellationToken.None)
+                ' Prepare rechecks the journal, pinned publisher, old slot
+                ' and actual archive. A concurrent activation fails closed.
+                Using trial = IndependentUpdateTrial.Prepare(root, approved, archive, current, key, CancellationToken.None)
+                    Dim dpi = trial.RunStartupHealthAndConfirm(CancellationToken.None)
+                    WriteLine(Console.OpenStandardOutput(), "UPDATED|" & approved.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                End Using
+            End Using
+        End Sub
+
         Private Function Run(args As String()) As Integer
             Dim command = If(args.Length = 0, "--launch", args(0))
             Select Case command
                 Case "--install", "--update"
                     If args.Length <> 2 Then Throw New ArgumentException("Expected exactly one local signed-package directory.")
-                Case "--launch", "--status", "--health"
+                Case "--launch", "--status", "--health", "--check-online", "--update-online"
                     If args.Length > 1 Then Throw New ArgumentException("Unexpected launcher arguments.")
                 Case Else
                     Throw New ArgumentException("Unsupported launcher command.")
@@ -109,6 +144,8 @@ Namespace IndependentDismLauncher
                         Dim dpi = confirmed.RunStartupHealth(cancellation)
                         WriteLine(Console.OpenStandardOutput(), "INSTALLED|" & confirmed.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
                     End Using
+                Case "--check-online", "--update-online"
+                    RunOnline(root, architecture, key, FeedBase(), command = "--update-online")
                 Case "--update"
                     Dim current As Version
                     Using confirmed = IndependentConfirmedRelease.Open(root, key, cancellation)

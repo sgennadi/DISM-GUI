@@ -50,6 +50,7 @@ Namespace NativeSmoke
                 Reject(Sub() IndependentUpdateManifest.Verify(manifest, signature, key, New Version(1, 3, 0), "x64"), "downgrade rejected")
                 Dim confirmed = IndependentUpdateManifest.VerifyConfirmed(manifest, signature, key, New Version(1, 2, 3), "x64")
                 Require(confirmed.ReleaseVersion.Equals(approved.ReleaseVersion), "exact confirmed release can be independently reauthenticated")
+                IndependentUpdateFeedSmoke.Run(manifest, signature, key, payload)
                 Reject(Sub() IndependentUpdateManifest.VerifyConfirmed(manifest, signature, key, current, "x64"), "confirmed verification rejects another signed version")
                 Reject(Sub() IndependentUpdateManifest.VerifyConfirmed(manifest, signature, key, New Version(1, 2, 3), "arm64"), "confirmed verification rejects wrong architecture")
                 Reject(Sub() IndependentUpdateManifest.VerifyConfirmed(manifest, signature, attacker.ExportSubjectPublicKeyInfo(), New Version(1, 2, 3), "x64"), "confirmed verification rejects untrusted publisher")
