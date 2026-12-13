@@ -54,11 +54,11 @@ Namespace IndependentDismGui
             Return New DismDriverRecord(Value(item.PublishedName), Value(item.OriginalFileName), Value(item.ProviderName), Value(item.ClassName), version, FormatDriverDate(item.BuildDate), item.InBox <> 0, item.BootCritical <> 0, item.DriverSignature, Value(item.CatalogFile))
         End Function
 
-        Private Shared Function LoadDriverPackages(session As UInteger) As IReadOnlyList(Of DismDriverRecord)
+        Private Shared Function LoadDriverPackages(session As UInteger, Optional allDrivers As Boolean = True) As IReadOnlyList(Of DismDriverRecord)
             Dim data As IntPtr
             Dim count As UInteger
             Try
-                Check(DismGetDrivers(session, 1, data, count), "DismGetDrivers")
+                Check(DismGetDrivers(session, If(allDrivers, 1, 0), data, count), If(allDrivers, "DismGetDrivers (all)", "DismGetDrivers (OEM only)"))
                 ValidateArray(data, count)
                 Dim result As New List(Of DismDriverRecord)(CInt(count))
                 For i As Integer = 0 To CInt(count) - 1

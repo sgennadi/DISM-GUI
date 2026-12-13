@@ -1,6 +1,7 @@
 Option Strict On
 Imports System
 Imports System.Collections.Generic
+Imports System.Diagnostics
 Imports System.Globalization
 Imports System.IO
 Imports System.Linq
@@ -109,6 +110,53 @@ Namespace NativeSmoke
             Return chosen.AsReadOnly()
         End Function
 
+        Private Sub ProbeInventory(mount As DismMountRecord, runRoot As String, report As String)
+            Dim scratch = Path.Combine(runRoot, "s")
+            Directory.CreateDirectory(scratch)
+            Log(report, "Mount path length: " & mount.MountPath.Length & " | Windows INF directory: " & Directory.Exists(Path.Combine(mount.MountPath, "Windows", "INF")))
+            Dim allOk As Boolean = False
+            For Each all In New Boolean() {True, False}
+                Dim mode = If(all, "all", "oem")
+                Try
+                    Dim records = DismNativeInventory.ProbeMountedDriverInventory(mount, all, Path.Combine(runRoot, "api-" & mode & ".log"), scratch)
+                    Log(report, "Native inventory " & mode & ": PASS, count=" & records.Count)
+                    If all Then allOk = True
+                Catch ex As Exception
+                    Log(report, "Native inventory " & mode & ": FAIL: " & ex.ToString())
+                End Try
+            Next
+            If allOk Then Return
+            ' Independent, VM-only read-only comparison with Microsoft's CLI.
+            ' Never use the output to authorize writes or substitute inventory.
+            For Each all In New Boolean() {True, False}
+                Dim mode = If(all, "all", "oem")
+                Try
+                    Dim cli = Path.Combine(Environment.SystemDirectory, "dism.exe")
+                    Dim info As New ProcessStartInfo(cli) With {.UseShellExecute = False, .CreateNoWindow = True, .RedirectStandardOutput = True, .RedirectStandardError = True, .WorkingDirectory = runRoot}
+                    For Each arg In New String() {"/English", "/Image:" & mount.MountPath, "/Get-Drivers", "/Format:Table", "/ScratchDir:" & scratch, "/LogPath:" & Path.Combine(runRoot, "cli-" & mode & ".log"), "/LogLevel:4"}
+                        info.ArgumentList.Add(arg)
+                    Next
+                    If all Then info.ArgumentList.Add("/All")
+                    Using proc As New Process() With {.StartInfo = info}
+                        If Not proc.Start() Then Throw New IOException("Cannot start system DISM diagnostic.")
+                        Dim stdout = proc.StandardOutput.ReadToEndAsync()
+                        Dim stderr = proc.StandardError.ReadToEndAsync()
+                        If Not proc.WaitForExit(120000) Then
+                            proc.Kill(True)
+                            proc.WaitForExit()
+                            Throw New TimeoutException("DISM inventory diagnostic timed out.")
+                        End If
+                        If Not Threading.Tasks.Task.WaitAll(New Threading.Tasks.Task() {stdout, stderr}, 10000) Then Throw New TimeoutException("DISM diagnostic stream timeout.")
+                        File.WriteAllText(Path.Combine(runRoot, "cli-" & mode & ".txt"), stdout.Result & Environment.NewLine & stderr.Result)
+                        Log(report, "System DISM inventory " & mode & ": exit=" & proc.ExitCode)
+                    End Using
+                Catch ex As Exception
+                    Log(report, "System DISM diagnostic " & mode & ": " & ex.Message)
+                End Try
+            Next
+            Throw New IOException("Complete native offline inventory failed. See separate API/CLI diagnostic logs; no staging was attempted.")
+        End Sub
+
         Public Sub Run(args As String())
             If args.Length <> 5 Then Throw New ArgumentException("Usage: --offline-driver-test <source.wim> <index> <driver.inf> <existing-work-root> OR --offline-driver-auto-test <source.wim> <index> <driver-folder> <existing-work-root>")
             Dim automatic = String.Equals(args(0), "--offline-driver-auto-test", StringComparison.Ordinal)
@@ -133,10 +181,10 @@ Namespace NativeSmoke
             DismCatalogTrust.RejectLinks(source)
             CheckDirectory(workRoot)
             Dim driverRoot = Path.TrimEndingDirectorySeparator(If(automatic, driverInput, Path.GetDirectoryName(inf)))
-            Dim runRoot = Path.Combine(workRoot, "DismGui-Offline-" & Guid.NewGuid().ToString("N"))
+            Dim runRoot = Path.Combine(workRoot, "dg-" & Guid.NewGuid().ToString("N").Substring(0, 12))
             Require(Not runRoot.StartsWith(driverRoot & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase), "Work directory must be outside the driver source tree.")
             Dim copy = Path.Combine(runRoot, "test-copy.wim")
-            Dim mount = Path.Combine(runRoot, "mount")
+            Dim mount = Path.Combine(runRoot, "m")
             Dim report = Path.Combine(runRoot, "report.txt")
             Using original As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
                 Dim required = original.Length * 2L + 5368709120L
@@ -161,6 +209,7 @@ Namespace NativeSmoke
                     Dim rw = OwnedMount(copy, mount, CUInt(index))
                     Require(rw IsNot Nothing AndAlso rw.Mode = 0 AndAlso rw.Status = 0, "Healthy test copy mount not verified.")
                     Log(report, "Read/write mount verified.")
+                    If automatic Then ProbeInventory(rw, runRoot, report)
                     Dim scan = DismNativeInventory.ScanDriverFolder(rw, driverRoot, CancellationToken.None)
                     Dim selected = ChooseCandidates(scan, inf, report)
                     DismDriverStagePolicy.ValidateSelection(scan, selected)

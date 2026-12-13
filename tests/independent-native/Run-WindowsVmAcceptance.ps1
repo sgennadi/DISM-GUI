@@ -8,11 +8,23 @@ $PSNativeCommandUseErrorActionPreference = $false
 # driver packages and copies of genuine Microsoft Windows media are serviced.
 $reportPath = [IO.Path]::GetFullPath($ReportDirectory)
 New-Item -ItemType Directory -Path $reportPath -Force | Out-Null
-$work = Join-Path $env:RUNNER_TEMP ('IndependentVm-' + [Guid]::NewGuid().ToString('N'))
+# Short local workspace avoids making mounted DriverStore paths needlessly long.
+$work = Join-Path ([IO.Path]::GetPathRoot($env:RUNNER_TEMP)) ('DG-' + [Guid]::NewGuid().ToString('N').Substring(0,12))
 $driverRoot = Join-Path $work 'drivers'
-$testRoot = Join-Path $work 'tests'
+$testRoot = Join-Path $work 't'
 $out = Join-Path $work 'runner'
-New-Item -ItemType Directory -Path $work,$driverRoot,$testRoot,$out | Out-Null
+if (Test-Path -LiteralPath $work) { throw 'Unique VM workspace unexpectedly exists.' }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $acl = [Security.AccessControl.DirectorySecurity]::new()
+    $acl.SetAccessRuleProtection($true,$false)
+    foreach ($sid in @($identity.User,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'),[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+        $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+        $acl.AddAccessRule($rule)
+    }
+    [IO.FileSystemAclExtensions]::CreateDirectory($acl,$work) | Out-Null
+} finally { $identity.Dispose() }
+New-Item -ItemType Directory -Path $driverRoot,$testRoot,$out | Out-Null
 $arch = $env:TEST_ARCH
 $report = [ordered]@{
     Commit = $env:GITHUB_SHA
@@ -142,7 +154,7 @@ function Add-VirtioFixtures {
 }
 
 function Invoke-RealImage([string]$Source,[int]$Index,[string]$Kind) {
-    $caseRoot = Join-Path $testRoot ($Kind + '-' + [Guid]::NewGuid().ToString('N'))
+    $caseRoot = Join-Path $testRoot ($Kind.Substring(0,1) + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
     New-Item -ItemType Directory -Path $caseRoot | Out-Null
     $case = [ordered]@{ Kind=$Kind; Index=$Index; SourceSha256=(Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash; Status='RUNNING'; Coverage=@(); OriginalUnchanged=$false; ExitCode=$null }
     $report.Images += $case
@@ -155,6 +167,17 @@ function Invoke-RealImage([string]$Source,[int]$Index,[string]$Kind) {
         if ($logs.Count -ne 1) { throw 'Expected a single actual native servicing report.' }
         $text = Get-Content -LiteralPath $logs[0] -Raw
         Copy-Item -LiteralPath $logs[0] -Destination (Join-Path $reportPath ($Kind + '.txt'))
+        # Retain only bounded diagnostic logs, not the mounted image or drivers.
+        $diagnosticRoot = Split-Path -Parent $logs[0]
+        foreach ($file in @(Get-ChildItem -LiteralPath $diagnosticRoot -File | Where-Object { $_.Name -match '^(api|cli)-(all|oem)\.(log|txt)$' })) {
+            Get-Content -LiteralPath $file.FullName -Tail 4000 | Set-Content -LiteralPath (Join-Path $reportPath ($Kind + '-' + $file.Name)) -Encoding utf8
+        }
+        if ($case.ExitCode -ne 0) {
+            $systemLog = Join-Path $env:windir 'Logs\DISM\dism.log'
+            if (Test-Path -LiteralPath $systemLog -PathType Leaf) {
+                Get-Content -LiteralPath $systemLog -Tail 4000 | Set-Content -LiteralPath (Join-Path $reportPath ($Kind + '-system-dism-tail.log')) -Encoding utf8
+            }
+        }
         $case.OriginalUnchanged = ((Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash -eq $case.SourceSha256)
         if ($case.ExitCode -ne 0 -or -not $case.OriginalUnchanged -or $text -notmatch 'PASS: committed driver verified after remount; original WIM unchanged\.') { throw "Real $Kind integration failed or was not verified." }
         $case.Coverage = @([regex]::Matches($text,'PASS: real scenario (CopyINF|IncludeNeeds|SinglePackage) \|') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
@@ -207,36 +230,40 @@ try {
     }
     if (-not $recoveryTested) { $report.Notes += 'No usable genuine WinRE/WinPE WIM preinstalled on this VM.' }
 
-    if ($arch -eq 'x64') {
-        # Official Microsoft Evaluation Center English ISO link. Do not install
-        # Windows or upload Microsoft media. The downloaded SHA is evidence of
-        # fixture identity, not a separately published Microsoft checksum.
-        $iso = Join-Path $work 'server2025-evaluation.iso'
+    if ($arch -in @('x64','arm64')) {
+        # Public Microsoft Evaluation Center media: Server 2025 on x64;
+        # Windows 11 IoT Enterprise LTSC 2024 evaluation on ARM64.
+        # Never boot or install it. Record fixture hash; it is not an
+        # independently verified published checksum.
+        $mediaUri = if ($arch -eq 'x64') { 'https://go.microsoft.com/fwlink/?clcid=0x409&country=us&culture=en-us&linkid=2345730' } else { 'https://go.microsoft.com/fwlink/?linkid=2269595&clcid=0x409&culture=en-us&country=us' }
+        $index = if ($arch -eq 'x64') { 2 } else { 1 }
+        $iso = Join-Path $work 'evaluation.iso'
         $install = Join-Path $work 'install.wim'
         try {
             $free = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($work)).AvailableFreeSpace
             if ($free -lt 20GB) { throw 'BLOCKED: less than 20 GiB available for full Windows evaluation media.' }
-            $hash = Receive-OfficialMedia 'https://go.microsoft.com/fwlink/?clcid=0x409&country=us&culture=en-us&linkid=2345730' $iso @('go.microsoft.com','software-static.download.prss.microsoft.com','software.download.prss.microsoft.com','software-download.microsoft.com','download.microsoft.com','www.microsoft.com','aka.ms') 12884901888
-            $report.Notes += "Microsoft Server evaluation ISO SHA256=$hash"
+            $hash = Receive-OfficialMedia $mediaUri $iso @('go.microsoft.com','software-static.download.prss.microsoft.com','software.download.prss.microsoft.com','software-download.microsoft.com','download.microsoft.com','www.microsoft.com','aka.ms') 12884901888
+            $report.Notes += "Microsoft $arch evaluation ISO SHA256=$hash"
             try {
                 $root = Get-IsoRoot $iso
                 $source = Join-Path $root 'sources\install.wim'
                 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Evaluation ISO has no standalone install.wim.' }
                 Copy-Item -LiteralPath $source -Destination $install
-                $metadata = Get-WindowsImage -ImagePath $install -Index 2
-                if ($null -eq $metadata) { throw 'Full Windows WIM index 2 unavailable.' }
+                $metadata = Get-WindowsImage -ImagePath $install -Index $index
+                if ($null -eq $metadata) { throw "Full Windows WIM index $index unavailable." }
+                $actualArch = [string]$metadata.Architecture
+                if (($arch -eq 'arm64' -and $actualArch -notin @('12','arm64','aarch64')) -or ($arch -eq 'x64' -and $actualArch -notin @('9','amd64','x64'))) { throw "Unexpected evaluation WIM architecture: $actualArch" }
+                Write-Host "Evaluation image: $($metadata.ImageName), architecture=$actualArch, index=$index"
             } finally {
                 Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue | Out-Null
                 Remove-Item -LiteralPath $iso -Force -ErrorAction SilentlyContinue
             }
-            Invoke-RealImage $install 2 'FullWindows'
+            Invoke-RealImage $install $index 'FullWindows'
         } catch {
             $report.Notes += ('Full Windows fixture: ' + $_.Exception.Message)
         } finally {
             Remove-Item -LiteralPath $install,$iso -Force -ErrorAction SilentlyContinue
         }
-    } else {
-        $report.Notes += 'Full ARM64 Windows install.wim is not provisioned by this workflow; ARM64 WinRE/WinPE is tested if available.'
     }
 
     $passed = @($report.Images | Where-Object Status -eq 'PASS')
@@ -245,7 +272,7 @@ try {
     if ($missing.Count) { $report.Notes += ('Real signed scenario coverage missing: ' + ($missing -join ', ')) }
     if ($failed.Count) { $report.Result = 'FAIL_REAL_SERVICING' }
     elseif ($passed.Count -eq 0) { $report.Result = 'BLOCKED_NO_REAL_TEST_PASSED' }
-    elseif ($missing.Count -or ($arch -eq 'x64' -and -not @($passed | Where-Object Kind -eq 'FullWindows').Count) -or $arch -eq 'arm64') { $report.Result = 'PARTIAL_REAL_SERVICING' }
+    elseif ($missing.Count -or -not @($passed | Where-Object Kind -eq 'FullWindows').Count) { $report.Result = 'PARTIAL_REAL_SERVICING' }
     else { $report.Result = 'PASS_REAL_WINDOWS_SERVICING'; $exitCode = 0 }
 } catch {
     $report.Result = 'BLOCKED_OR_FAILED'
@@ -253,6 +280,7 @@ try {
     Write-Host $_.Exception.Message
 } finally {
     Save-Report
+    foreach ($note in $report.Notes) { Write-Host ('VM note: ' + $note) }
     Write-Host ('VM acceptance: ' + $report.Result)
 }
 # Missing real-media scenarios are not silently green.

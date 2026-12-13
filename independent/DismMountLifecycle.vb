@@ -112,9 +112,19 @@ Namespace IndependentDismGui
             If Not IsAdministrator() Then Throw New UnauthorizedAccessException("Run DISM GUI as administrator to manage mounts.")
         End Sub
 
-        Private Shared Function WithLifecycle(Of T)(operation As Func(Of T)) As T
+        Private Shared Function WithLifecycle(Of T)(operation As Func(Of T), Optional diagnosticLog As String = Nothing, Optional diagnosticScratch As String = Nothing) As T
             SyncLock LifecycleGate
-                Check(DismInitialize(1, Nothing, Nothing), "DismInitialize", False)
+                ' Explicit log/scratch paths are used only by the opt-in VM
+                ' diagnostic. Ordinary GUI operations retain system defaults.
+                If (diagnosticLog Is Nothing) <> (diagnosticScratch Is Nothing) Then Throw New ArgumentException("Provide both diagnostic log and scratch paths.")
+                If diagnosticLog IsNot Nothing Then
+                    Dim checkedLog = LocalPath(diagnosticLog)
+                    Dim checkedScratch = LocalPath(diagnosticScratch)
+                    If Not Directory.Exists(checkedScratch) OrElse File.Exists(checkedLog) OrElse Directory.Exists(checkedLog) Then Throw New IOException("Invalid diagnostic workspace.")
+                    RejectReparseAncestors(New DirectoryInfo(checkedScratch))
+                    RejectReparseAncestors(New DirectoryInfo(Path.GetDirectoryName(checkedLog)))
+                End If
+                Check(DismInitialize(If(diagnosticLog Is Nothing, 1, 2), diagnosticLog, diagnosticScratch), "DismInitialize", False)
                 Dim completed As Boolean = False
                 Try
                     Dim result = operation()

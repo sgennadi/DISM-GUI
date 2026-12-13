@@ -6,6 +6,14 @@ on:
       - '.github/workflows/independent-windows-vm-acceptance.yml'
       - 'tests/independent-native/Run-WindowsVmAcceptance.ps1'
       - 'tests/independent-native/DismOfflineDriverTest.vb'
+      - 'independent/DismDriverInventory.vb'
+      - 'independent/DismInfScan.vb'
+      - 'independent/DismMountLifecycle.vb'
+      - 'independent/DismDriverAdd.vb'
+      - 'independent/DismInfDependencyAudit.vb'
+      - 'independent/DismCopyInfGraph.vb'
+      - 'independent/DismCatalogTrust.vb'
+      - 'independent/DismDriverPackageAudit.vb'
   workflow_dispatch:
 permissions:
   contents: read

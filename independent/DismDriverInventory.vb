@@ -85,33 +85,31 @@ Namespace IndependentDismGui
             End Try
         End Function
 
-        Private Shared Function ReadDriverSession(imageRoot As String) As IReadOnlyList(Of DismDriverRecord)
+        Private Shared Function ReadDriverSession(imageRoot As String, Optional allDrivers As Boolean = True) As IReadOnlyList(Of DismDriverRecord)
             Dim session As UInteger
             Check(DismOpenSession(imageRoot, Nothing, Nothing, session), "DismOpenSession (driver inventory)")
             Dim completed As Boolean = False
             Try
-                Dim data As IntPtr
-                Dim count As UInteger
-                Try
-                    Check(DismGetDrivers(session, 1, data, count), "DismGetDrivers")
-                    ValidateArray(data, count)
-                    Dim records As New List(Of DismDriverRecord)(CInt(count))
-                    For i As Integer = 0 To CInt(count) - 1
-                        Dim item = Marshal.PtrToStructure(Of NativeDriverPackage)(IntPtr.Add(data, i * Marshal.SizeOf(Of NativeDriverPackage)()))
-                        Dim driverVersion = String.Join(".", New String() {item.MajorVersion.ToString(CultureInfo.InvariantCulture), item.MinorVersion.ToString(CultureInfo.InvariantCulture), item.Build.ToString(CultureInfo.InvariantCulture), item.Revision.ToString(CultureInfo.InvariantCulture)})
-                        Dim published = Value(item.PublishedName)
-                        If String.IsNullOrWhiteSpace(published) Then Throw New InvalidDataException("DISM returned an unnamed driver package.")
-                        records.Add(New DismDriverRecord(published, Value(item.OriginalFileName), Value(item.ProviderName), Value(item.ClassName), driverVersion, FormatDriverDate(item.BuildDate), item.InBox <> 0, item.BootCritical <> 0, item.DriverSignature, Value(item.CatalogFile)))
-                    Next
-                    completed = True
-                    Return records.AsReadOnly()
-                Finally
-                    If data <> IntPtr.Zero Then DismDelete(data)
-                End Try
+                Dim records = LoadDriverPackages(session, allDrivers)
+                completed = True
+                Return records
             Finally
                 Dim hr = DismCloseSession(session)
                 If completed Then Check(hr, "DismCloseSession (driver inventory)")
             End Try
+        End Function
+
+        ' Diagnostic only. OEM-only results must never authorize staging or
+        ' substitute for the complete installed-driver snapshot.
+        Friend Shared Function ProbeMountedDriverInventory(expected As DismMountRecord, allDrivers As Boolean, logPath As String, scratchPath As String) As IReadOnlyList(Of DismDriverRecord)
+            RequireAdministrator()
+            Return WithLifecycle(Function()
+                                     Dim current = MatchMount(LoadMountRecords(), expected)
+                                     If current.Status <> 0 OrElse (current.Mode <> 0 AndAlso current.Mode <> 1) Then Throw New IOException("Select a healthy mounted Windows image.")
+                                     Dim records = ReadDriverSession(LocalPath(current.MountPath), allDrivers)
+                                     MatchMount(LoadMountRecords(), current)
+                                     Return records
+                                 End Function, logPath, scratchPath)
         End Function
 
         Public Shared Function ReadMountedDrivers(expected As DismMountRecord) As IReadOnlyList(Of DismDriverRecord)
