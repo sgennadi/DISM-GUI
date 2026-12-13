@@ -70,6 +70,7 @@ Namespace NativeSmoke
             Directory.CreateDirectory(root)
             Dim image = Path.Combine(root, "copy.wim")
             Dim mount = Path.Combine(root, "mounted")
+            Dim automaticMount As String = Nothing
             File.Copy(fixture, image)
             Directory.CreateDirectory(mount)
             Dim abc = Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes("abc")))
@@ -102,6 +103,16 @@ Namespace NativeSmoke
                 Require(OwnedMount(image, mount) Is Nothing, "read-only unmount verified")
                 Require(Digest(image) = beforeReadOnly, "read-only mount leaves image unchanged")
 
+                Dim automaticRecords = DismNativeInventory.MountWim(image, 1, "", True, False, True)
+                Dim automatic = automaticRecords.Single(Function(item) String.Equals(item.ImagePath, image, StringComparison.OrdinalIgnoreCase) AndAlso item.ImageIndex = 1UI)
+                automaticMount = Path.TrimEndingDirectorySeparator(automatic.MountPath)
+                Require(automaticMount.Length <= 32 AndAlso Path.GetFileName(automaticMount).StartsWith("DGMount-", StringComparison.Ordinal) AndAlso automatic.Mode = 1 AndAlso automatic.Status = 0, "automatic mount chooses a short private local path")
+                Require(File.ReadAllText(Path.Combine(automaticMount, "data.txt")) = "abc", "automatic mount exposes actual file")
+                DismNativeInventory.ChangeMount(automatic, DismMountAction.DiscardAndUnmount)
+                Require(OwnedMount(image, automaticMount) Is Nothing AndAlso Digest(image) = beforeReadOnly, "automatic read-only mount closes without modifying WIM")
+                If Directory.Exists(automaticMount) Then Directory.Delete(automaticMount, False)
+                automaticMount = Nothing
+
                 DismNativeInventory.MountWim(image, 1, mount, False, False, True)
                 Dim rw = OwnedMount(image, mount)
                 Require(rw IsNot Nothing AndAlso rw.Mode = 0 AndAlso rw.Status = 0, "read/write mount registered")
@@ -132,6 +143,14 @@ Namespace NativeSmoke
                 If remaining IsNot Nothing Then
                     If remaining.Status <> 0 Then Throw New IOException("Test mount requires recovery: " & mount)
                     DismNativeInventory.ChangeMount(remaining, DismMountAction.DiscardAndUnmount)
+                End If
+                If automaticMount IsNot Nothing Then
+                    Dim autoRemaining = OwnedMount(image, automaticMount)
+                    If autoRemaining IsNot Nothing Then
+                        If autoRemaining.Status <> 0 Then Throw New IOException("Automatic test mount requires recovery: " & automaticMount)
+                        DismNativeInventory.ChangeMount(autoRemaining, DismMountAction.DiscardAndUnmount)
+                    End If
+                    If OwnedMount(image, automaticMount) Is Nothing AndAlso Directory.Exists(automaticMount) Then Directory.Delete(automaticMount, False)
                 End If
                 If OwnedMount(image, mount) Is Nothing Then Directory.Delete(root, True)
             End Try

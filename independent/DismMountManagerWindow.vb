@@ -12,7 +12,7 @@ Namespace IndependentDismGui
         Inherits Form
 
         Private ReadOnly sourceBox As New TextBox() With {.Dock = DockStyle.Fill}
-        Private ReadOnly folderBox As New TextBox() With {.Dock = DockStyle.Fill}
+        Private ReadOnly folderBox As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Automatic short NTFS path (leave empty)"}
         Private ReadOnly indexBox As New NumericUpDown() With {.Minimum = 1, .Maximum = 100000, .Value = 1, .Width = 70}
         Private ReadOnly readOnlyBox As New CheckBox() With {.Text = "Read-only", .Checked = True, .AutoSize = True}
         Private ReadOnly optimizeBox As New CheckBox() With {.Text = "Optimize", .AutoSize = True}
@@ -52,7 +52,7 @@ Namespace IndependentDismGui
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             Next
             layout.Controls.Add(PathRow("Source WIM", sourceBox, sourceButton), 0, 0)
-            layout.Controls.Add(PathRow("Empty mount folder", folderBox, folderButton), 0, 1)
+            layout.Controls.Add(PathRow("Mount folder", folderBox, folderButton), 0, 1)
             Dim options As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
             options.Controls.Add(New Label() With {.Text = "Index", .AutoSize = True, .Margin = New Padding(3, 7, 3, 3)})
             options.Controls.Add(indexBox)
@@ -277,7 +277,8 @@ Namespace IndependentDismGui
             Dim ro = readOnlyBox.Checked
             Dim optimize = optimizeBox.Checked
             Dim integrity = integrityBox.Checked
-            If Not ro AndAlso MessageBox.Show(Me, "Open this WIM for read/write servicing?" & Environment.NewLine & image & Environment.NewLine & "Index " & index & Environment.NewLine & mount, "Read/write mount", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) <> DialogResult.Yes Then Return
+            Dim location = If(String.IsNullOrWhiteSpace(mount), "Automatic short local NTFS directory", mount)
+            If Not ro AndAlso MessageBox.Show(Me, "Open this WIM for read/write servicing?" & Environment.NewLine & image & Environment.NewLine & "Index " & index & Environment.NewLine & location, "Read/write mount", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) <> DialogResult.Yes Then Return
             Await ExecuteAsync(Function(report) DismNativeInventory.MountWim(image, index, mount, ro, optimize, integrity, report), "Mount")
         End Sub
 

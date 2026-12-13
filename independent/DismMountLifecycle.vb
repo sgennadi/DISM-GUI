@@ -5,6 +5,7 @@ Imports System.IO
 Imports System.Linq
 Imports System.Runtime.InteropServices
 Imports System.Security.Principal
+Imports System.Security.AccessControl
 
 Namespace IndependentDismGui
     Friend NotInheritable Class DismMountRecord
@@ -228,20 +229,51 @@ Namespace IndependentDismGui
                    End Sub
         End Function
 
+        ' Prefer a short path on the image's local NTFS volume. If it is
+        ' not NTFS, use the Windows volume. No fixed path is reused.
+        Private Shared Function PlanAutomaticMount(source As String) As String
+            Dim roots As New List(Of String) From {Path.GetPathRoot(source), Path.GetPathRoot(Environment.SystemDirectory)}
+            For Each root In roots.Distinct(StringComparer.OrdinalIgnoreCase)
+                Dim volume As New DriveInfo(root)
+                If volume.DriveType <> DriveType.Fixed OrElse Not String.Equals(volume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Continue For
+                For attempt As Integer = 1 To 8
+                    Dim candidate = Path.Combine(root, "DGMount-" & Guid.NewGuid().ToString("N").Substring(0, 16))
+                    If Not Directory.Exists(candidate) AndAlso Not File.Exists(candidate) Then Return LocalPath(candidate)
+                Next
+            Next
+            Throw New IOException("No short local NTFS mount directory can be allocated. Select an empty local NTFS directory.")
+        End Function
+
+        Private Shared Sub CreateAutomaticMount(target As String)
+            RejectReparseAncestors(New DirectoryInfo(Path.GetDirectoryName(target)))
+            If File.Exists(target) OrElse Directory.Exists(target) Then Throw New IOException("Automatic mount directory already exists.")
+            Dim security As New DirectorySecurity()
+            security.SetAccessRuleProtection(True, False)
+            Using identity = WindowsIdentity.GetCurrent()
+                For Each sid In New SecurityIdentifier() {identity.User, New SecurityIdentifier(WellKnownSidType.LocalSystemSid, Nothing), New SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, Nothing)}
+                    security.AddAccessRule(New FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit Or InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
+                Next
+            End Using
+            FileSystemAclExtensions.CreateDirectory(security, target)
+            RejectReparseAncestors(New DirectoryInfo(target))
+            If Directory.EnumerateFileSystemEntries(target).Any() Then Throw New IOException("Automatic mount directory is unexpectedly nonempty.")
+        End Sub
+
         Public Shared Function MountWim(image As String, index As Integer, mount As String, Optional isReadOnly As Boolean = True, Optional optimize As Boolean = False, Optional checkIntegrity As Boolean = True, Optional report As IProgress(Of Integer) = Nothing) As IReadOnlyList(Of DismMountRecord)
             RequireAdministrator()
             Return WithLifecycle(Function()
                                      Dim source = LocalPath(image)
-                                     Dim target = LocalPath(mount)
                                      If Not String.Equals(Path.GetExtension(source), ".wim", StringComparison.OrdinalIgnoreCase) OrElse Not File.Exists(source) Then Throw New IOException("Select an existing standalone WIM file.")
-                                     If Not Directory.Exists(target) OrElse EqualPath(target, Path.GetPathRoot(target)) Then Throw New IOException("Select an existing non-root mount directory.")
+                                     Dim automatic = String.IsNullOrWhiteSpace(mount)
+                                     Dim target = If(automatic, PlanAutomaticMount(source), LocalPath(mount))
+                                     If Not automatic AndAlso (Not Directory.Exists(target) OrElse EqualPath(target, Path.GetPathRoot(target))) Then Throw New IOException("Select an existing non-root mount directory or leave the mount field empty for automatic selection.")
                                      If Not String.Equals(New DriveInfo(Path.GetPathRoot(target)).DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("The mount directory must be on NTFS.")
-                                     RejectReparseAncestors(New DirectoryInfo(target))
+                                     RejectReparseAncestors(New DirectoryInfo(If(automatic, Path.GetDirectoryName(target), target)))
                                      RejectReparseAncestors(New FileInfo(source).Directory)
                                      Dim attributes = File.GetAttributes(source)
                                      If (attributes And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("The source WIM cannot be a reparse point.")
                                      If Not isReadOnly AndAlso (attributes And FileAttributes.ReadOnly) <> 0 Then Throw New IOException("The WIM is marked read-only.")
-                                     If Directory.EnumerateFileSystemEntries(target).Any() Then Throw New IOException("The mount directory must be empty.")
+                                     If Not automatic AndAlso Directory.EnumerateFileSystemEntries(target).Any() Then Throw New IOException("The mount directory must be empty.")
                                      If Overlaps(source, target) Then Throw New IOException("The source must not be inside the mount directory.")
                                      For Each existing In LoadMountRecords()
                                          If Overlaps(existing.MountPath, target) OrElse Overlaps(existing.MountPath, source) Then Throw New IOException("The source or destination overlaps an existing DISM mount.")
@@ -250,11 +282,18 @@ Namespace IndependentDismGui
                                      Using archive As New WimReadArchive(source)
                                          If archive.Paths.Count <> 1 OrElse index < 1 OrElse index > archive.ImageCount Then Throw New ArgumentOutOfRangeException(NameOf(index), "Invalid standalone WIM index.")
                                      End Using
+                                     ' Create only after all non-mutating checks. Keep the folder
+                                     ' on failure/unmount for diagnosis; never delete a mount by name.
+                                     If automatic Then CreateAutomaticMount(target)
                                      Dim flags As UInteger = If(isReadOnly, MountReadOnly, 0UI) Or If(optimize, MountOptimize, 0UI) Or If(checkIntegrity, MountCheckIntegrity, 0UI)
                                      Dim callback = MakeProgress(report)
                                      Dim hr = DismMountImage(source, target, CUInt(index), Nothing, 0, flags, IntPtr.Zero, callback, IntPtr.Zero)
                                      GC.KeepAlive(callback)
-                                     Check(hr, "DismMountImage")
+                                     Try
+                                         Check(hr, "DismMountImage")
+                                     Catch ex As InvalidOperationException When automatic
+                                         Throw New InvalidOperationException(ex.Message & " Automatic mount directory: " & target & ". Refresh mount inventory before retrying.", ex)
+                                     End Try
                                      Dim records = LoadMountRecords()
                                      If Not records.Any(Function(item) EqualPath(item.MountPath, target) AndAlso EqualPath(item.ImagePath, source) AndAlso item.ImageIndex = CUInt(index) AndAlso item.Mode = If(isReadOnly, 1, 0) AndAlso item.Status = 0) Then Throw New IOException("Mount returned success, but the expected mount state could not be verified. Refresh the inventory.")
                                      Return records

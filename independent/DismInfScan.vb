@@ -58,7 +58,15 @@ Namespace IndependentDismGui
             Dim data As IntPtr
             Dim count As UInteger
             Try
-                Check(DismGetDrivers(session, If(allDrivers, 1, 0), data, count), If(allDrivers, "DismGetDrivers (all)", "DismGetDrivers (OEM only)"))
+                Dim hr = DismGetDrivers(session, If(allDrivers, 1, 0), data, count)
+                Try
+                    Check(hr, If(allDrivers, "DismGetDrivers (all)", "DismGetDrivers (OEM only)"))
+                Catch ex As InvalidOperationException When hr = -2147024883
+                    ' 0x8007000D was observed with long VM mount paths, but
+                    ' the exact native cause is not established. Never fall
+                    ' back to an incomplete list or change the user's mount.
+                    Throw New InvalidOperationException(ex.Message & " If servicing a mounted WIM, review DISM.log and try a short local NTFS mount path (leave Mount folder empty in Mount Manager). Save or discard current changes explicitly before unmounting. No partial inventory is accepted.", ex)
+                End Try
                 ValidateArray(data, count)
                 Dim result As New List(Of DismDriverRecord)(CInt(count))
                 For i As Integer = 0 To CInt(count) - 1
