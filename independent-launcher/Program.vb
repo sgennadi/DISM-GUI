@@ -1,0 +1,156 @@
+Option Strict On
+Imports System
+Imports System.Globalization
+Imports System.IO
+Imports System.Linq
+Imports System.Reflection
+Imports System.Runtime.InteropServices
+Imports System.Security
+Imports System.Security.Cryptography
+Imports System.Text
+Imports System.Threading
+Imports System.Windows.Forms
+Imports IndependentDismGui
+
+Namespace IndependentDismLauncher
+    Friend Module Program
+        Private Const KeyResource As String = "Independent.Publisher.spki"
+
+        Private Sub WriteLine(stream As Stream, message As String)
+            Using writer As New StreamWriter(stream, New UTF8Encoding(False), 1024, True)
+                writer.WriteLine(message)
+                writer.Flush()
+            End Using
+        End Sub
+
+        Private Function LoadPinnedKey() As Byte()
+            ' No command-line, registry, environment or downloaded key override.
+            Using resource = Assembly.GetExecutingAssembly().GetManifestResourceStream(KeyResource)
+                If resource Is Nothing Then Throw New SecurityException("Publisher key is not configured in this launcher build.")
+                If resource.Length < 1 OrElse resource.Length > 4096 Then Throw New SecurityException("Invalid embedded publisher key size.")
+                Dim bytes(CInt(resource.Length) - 1) As Byte
+                resource.ReadExactly(bytes)
+                Using rsa = RSA.Create()
+                    Dim consumed As Integer
+                    rsa.ImportSubjectPublicKeyInfo(bytes, consumed)
+                    If consumed <> bytes.Length OrElse rsa.KeySize < 3072 OrElse rsa.KeySize > 8192 Then Throw New SecurityException("Invalid embedded publisher public key.")
+                End Using
+                Return bytes
+            End Using
+        End Function
+
+        Private Function InitialVersion() As Version
+            Dim metadata = Assembly.GetExecutingAssembly().GetCustomAttributes(Of AssemblyMetadataAttribute)().SingleOrDefault(Function(item) item.Key = "IndependentInitialRelease")
+            Dim parsed As Version = Nothing
+            If metadata Is Nothing OrElse Not Version.TryParse(metadata.Value, parsed) OrElse parsed.Build < 0 OrElse parsed.Revision <> -1 OrElse Not String.Equals(parsed.ToString(3), metadata.Value, StringComparison.Ordinal) Then Throw New SecurityException("Initial release version is not configured in this launcher build.")
+            Return parsed
+        End Function
+
+        Private Function LauncherRoot() As String
+            Dim base = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory))
+            ' A separate trusted installer must provision this protected
+            ' launcher directory and protect its parent chain. Never create
+            ' or elevate a launcher from a caller-selected folder.
+            IndependentUpdateAccess.RequireDirectory(base, True)
+            Dim executable = Environment.ProcessPath
+            If String.IsNullOrEmpty(executable) OrElse Not String.Equals(Path.GetDirectoryName(executable), base, StringComparison.OrdinalIgnoreCase) Then Throw New SecurityException("Unexpected launcher executable location.")
+            IndependentUpdateAccess.RequireFile(executable)
+            Return Path.Combine(base, "state")
+        End Function
+
+        Private Function PackageFolder(value As String) As String
+            If String.IsNullOrWhiteSpace(value) OrElse Not Path.IsPathFullyQualified(value) OrElse value.StartsWith("\\", StringComparison.Ordinal) Then Throw New SecurityException("Use an absolute local signed-package folder.")
+            Dim full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(value))
+            Dim volume As New DriveInfo(Path.GetPathRoot(full))
+            If volume.DriveType <> DriveType.Fixed OrElse Not String.Equals(volume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Throw New SecurityException("Signed package requires local NTFS.")
+            IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(full))
+            Return full
+        End Function
+
+        Private Function ReadMetadata(folder As String, name As String, minimum As Integer, maximum As Integer) As Byte()
+            Dim full = Path.Combine(folder, name)
+            If (File.GetAttributes(full) And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Signed package metadata is a reparse point.")
+            Using stream As New FileStream(full, FileMode.Open, FileAccess.Read, FileShare.Read)
+                If stream.Length < minimum OrElse stream.Length > maximum Then Throw New SecurityException("Invalid signed package metadata size.")
+                Dim bytes(CInt(stream.Length) - 1) As Byte
+                stream.ReadExactly(bytes)
+                If stream.ReadByte() <> -1 Then Throw New SecurityException("Signed package metadata changed while reading.")
+                Return bytes
+            End Using
+        End Function
+
+        Private Function ReadPackage(folder As String, key As Byte(), expected As Version, architecture As String, initial As Boolean) As IndependentUpdateManifest
+            Dim signed = ReadMetadata(folder, "release.json", 1, IndependentUpdateManifest.MaxManifestBytes)
+            Dim signature = ReadMetadata(folder, "release.sig", 384, 1024)
+            Return If(initial, IndependentUpdateManifest.VerifyConfirmed(signed, signature, key, expected, architecture), IndependentUpdateManifest.Verify(signed, signature, key, expected, architecture))
+        End Function
+
+        Private Function Run(args As String()) As Integer
+            Dim command = If(args.Length = 0, "--launch", args(0))
+            Select Case command
+                Case "--install", "--update"
+                    If args.Length <> 2 Then Throw New ArgumentException("Expected exactly one local signed-package directory.")
+                Case "--launch", "--status", "--health"
+                    If args.Length > 1 Then Throw New ArgumentException("Unexpected launcher arguments.")
+                Case Else
+                    Throw New ArgumentException("Unsupported launcher command.")
+            End Select
+            Dim key = LoadPinnedKey()
+            Dim initial = InitialVersion()
+            Dim root = LauncherRoot()
+            Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+            Dim cancellation = CancellationToken.None
+            Select Case command
+                Case "--install"
+                    Dim folder = PackageFolder(args(1))
+                    Dim approved = ReadPackage(folder, key, initial, architecture, True)
+                    IndependentUpdateBootstrap.ProvisionNew(root, approved, Path.Combine(folder, approved.AssetName), initial, architecture, key, cancellation)
+                    Using confirmed = IndependentConfirmedRelease.Open(root, key, cancellation)
+                        Dim dpi = confirmed.RunStartupHealth(cancellation)
+                        WriteLine(Console.OpenStandardOutput(), "INSTALLED|" & confirmed.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                    End Using
+                Case "--update"
+                    Dim current As Version
+                    Using confirmed = IndependentConfirmedRelease.Open(root, key, cancellation)
+                        If confirmed.Architecture <> architecture Then Throw New SecurityException("Installed release architecture mismatch.")
+                        current = confirmed.ReleaseVersion
+                    End Using
+                    Dim folder = PackageFolder(args(1))
+                    Dim approved = ReadPackage(folder, key, current, architecture, False)
+                    Using trial = IndependentUpdateTrial.Prepare(root, approved, Path.Combine(folder, approved.AssetName), current, key, cancellation)
+                        Dim dpi = trial.RunStartupHealthAndConfirm(cancellation)
+                        WriteLine(Console.OpenStandardOutput(), "UPDATED|" & approved.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                    End Using
+                Case Else
+                    Using confirmed = IndependentConfirmedRelease.Open(root, key, cancellation)
+                        If confirmed.Architecture <> architecture Then Throw New SecurityException("Installed release architecture mismatch.")
+                        Select Case command
+                            Case "--status"
+                                WriteLine(Console.OpenStandardOutput(), "CONFIRMED|" & confirmed.Architecture & "|" & confirmed.ReleaseVersion.ToString(3))
+                            Case "--health"
+                                Dim dpi = confirmed.RunStartupHealth(cancellation)
+                                WriteLine(Console.OpenStandardOutput(), "HEALTHY|" & confirmed.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                            Case "--launch"
+                                Return confirmed.RunGuiSession(cancellation, Sub(child, dpi)
+                                                                                ' Used by the separate-process CI harness.
+                                                                                If args.Length > 0 Then WriteLine(Console.OpenStandardOutput(), "SESSION|" & child.Id.ToString(CultureInfo.InvariantCulture) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                                                                            End Sub)
+                        End Select
+                    End Using
+            End Select
+            Return 0
+        End Function
+
+        <STAThread>
+        Public Sub Main(args As String())
+            Try
+                Environment.ExitCode = Run(args)
+            Catch ex As Exception
+                Environment.ExitCode = 1
+                Dim message = "Launcher blocked: " & ex.Message
+                WriteLine(Console.OpenStandardError(), message)
+                If args.Length = 0 Then MessageBox.Show(message, "DISM GUI Launcher", MessageBoxButtons.OK, MessageBoxIcon.Error)
+            End Try
+        End Sub
+    End Module
+End Namespace

@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.17763.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <MyType>Empty</MyType>
+    <RootNamespace></RootNamespace>
+    <OptionStrict>On</OptionStrict>
+    <StartupObject>IndependentDismLauncher.Program</StartupObject>
+    <AssemblyName>DISM GUI Launcher</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <IndependentInitialRelease Condition="'$(IndependentInitialRelease)' == ''">unconfigured</IndependentInitialRelease>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../independent/IndependentUpdateAccess.vb" Link="IndependentUpdateAccess.vb" />
+    <Compile Include="../independent/IndependentUpdateArchive.vb" Link="IndependentUpdateArchive.vb" />
+    <Compile Include="../independent/IndependentUpdateBootstrap.vb" Link="IndependentUpdateBootstrap.vb" />
+    <Compile Include="../independent/IndependentUpdateHealth.vb" Link="IndependentUpdateHealth.vb" />
+    <Compile Include="../independent/IndependentUpdateManifest.vb" Link="IndependentUpdateManifest.vb" />
+    <Compile Include="../independent/IndependentUpdatePe.vb" Link="IndependentUpdatePe.vb" />
+    <Compile Include="../independent/IndependentUpdateProof.vb" Link="IndependentUpdateProof.vb" />
+    <Compile Include="../independent/IndependentUpdateSlots.vb" Link="IndependentUpdateSlots.vb" />
+    <Compile Include="../independent/IndependentUpdateState.vb" Link="IndependentUpdateState.vb" />
+    <Compile Include="../independent/IndependentGuiLaunch.vb" Link="IndependentGuiLaunch.vb" />
+    <AssemblyMetadata Include="IndependentInitialRelease" Value="$(IndependentInitialRelease)" />
+    <EmbeddedResource Include="$(IndependentPublisherKeyFile)" LogicalName="Independent.Publisher.spki" Condition="'$(IndependentPublisherKeyFile)' != ''" />
+  </ItemGroup>
+  <Target Name="ValidatePublisherConfiguration" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(IndependentPublisherKeyFile)' != '' and !Exists('$(IndependentPublisherKeyFile)')" Text="Pinned publisher public key file is missing." />
+    <Error Condition="'$(IndependentPublisherKeyFile)' != '' and '$(IndependentInitialRelease)' == 'unconfigured'" Text="A pinned initial release version is required with the publisher key." />
+  </Target>
+</Project>

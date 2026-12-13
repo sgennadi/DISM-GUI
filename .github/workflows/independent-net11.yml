@@ -20,8 +20,17 @@ jobs:
       - name: Build independent code only
         shell: pwsh
         run: dotnet publish independent/DismGui.Independent.vbproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o "independent-out/${{ matrix.rid }}"
+      - name: Build unconfigured standalone launcher (non-release)
+        shell: pwsh
+        run: dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r ${{ matrix.rid }} --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o "independent-launcher-out/${{ matrix.rid }}"
       - uses: actions/upload-artifact@v7
         with:
           name: independent-net11-${{ matrix.rid }}
           path: independent-out/${{ matrix.rid }}
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: independent-launcher-unconfigured-${{ matrix.rid }}
+          path: independent-launcher-out/${{ matrix.rid }}
           if-no-files-found: error

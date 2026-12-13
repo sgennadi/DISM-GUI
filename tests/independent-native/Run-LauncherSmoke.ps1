@@ -1,0 +1,139 @@
+param(
+    [Parameter(Mandatory)][string]$WorkRoot,
+    [Parameter(Mandatory)][string]$PreviousGui,
+    [Parameter(Mandatory)][string]$NewGui
+)
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+Add-Type -AssemblyName System.IO.Compression
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$work = Join-Path $WorkRoot 'launcher-smoke'
+New-Item -ItemType Directory -Path $work | Out-Null
+function New-PrivateDirectory([string]$Path) {
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $security.SetAccessRuleProtection($true,$false)
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        foreach ($sid in @($identity.User,[Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::LocalSystemSid,$null),[Security.Principal.SecurityIdentifier]::new([Security.Principal.WellKnownSidType]::BuiltinAdministratorsSid,$null))) {
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid,[Security.AccessControl.FileSystemRights]::FullControl,([Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit),[Security.AccessControl.PropagationFlags]::None,[Security.AccessControl.AccessControlType]::Allow)
+            $security.AddAccessRule($rule)
+        }
+        [IO.FileSystemAclExtensions]::CreateDirectory($security,$Path) | Out-Null
+    } finally { $identity.Dispose() }
+}
+function New-SignedPackage([string]$Folder,[string]$Gui,[string]$Version,[Security.Cryptography.RSA]$Signer) {
+    New-Item -ItemType Directory -Path $Folder | Out-Null
+    $asset = "DISM-GUI-Independent-$Version-win-$($env:TARGET_ARCH).zip"
+    $archive = Join-Path $Folder $asset
+    $zip = [IO.Compression.ZipFile]::Open($archive,[IO.Compression.ZipArchiveMode]::Create)
+    try {
+        [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,(Join-Path $Gui 'DISM GUI Independent.exe'),'DISM GUI Independent.exe') | Out-Null
+        foreach ($dll in @(Get-ChildItem -LiteralPath (Join-Path $Gui "native/$($env:TARGET_ARCH)") -File -Filter '*.dll')) {
+            [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($zip,$dll.FullName,"native/$($env:TARGET_ARCH)/$($dll.Name)") | Out-Null
+        }
+    } finally { $zip.Dispose() }
+    $manifest = [ordered]@{schema=1;product='DISM-GUI-Independent';channel='stable';architecture=$env:TARGET_ARCH;version=$Version;asset=$asset;bytes=(Get-Item -LiteralPath $archive).Length;sha256=(Get-FileHash -Algorithm SHA256 -LiteralPath $archive).Hash}
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($manifest | ConvertTo-Json -Compress))
+    [IO.File]::WriteAllBytes((Join-Path $Folder 'release.json'),$bytes)
+    [IO.File]::WriteAllBytes((Join-Path $Folder 'release.sig'),$Signer.SignData($bytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pss))
+}
+function New-LaunchInfo([string]$Exe,[string[]]$Arguments) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Exe)
+    $info.WorkingDirectory = Split-Path -Parent $Exe
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
+    return $info
+}
+function Invoke-Launcher([string]$Exe,[string[]]$Arguments,[bool]$Success,[string]$Pattern) {
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = New-LaunchInfo $Exe $Arguments
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Standalone launcher did not start.' }
+        $started = $true
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(180000)) { throw 'Standalone launcher command timeout.' }
+        if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) { throw 'Standalone launcher stream timeout.' }
+        $result = if ($Success) { $stdout.Result.Trim() } else { $stderr.Result.Trim() }
+        if (($Success -and $process.ExitCode -ne 0) -or (-not $Success -and $process.ExitCode -eq 0) -or $result -cnotmatch $Pattern) {
+            throw "Unexpected standalone launcher result: exit=$($process.ExitCode); stdout=$($stdout.Result); stderr=$($stderr.Result)"
+        }
+        Write-Host "PASS: standalone launcher $($Arguments[0]) | $result"
+    } finally {
+        if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
+    }
+}
+$publisher = [Security.Cryptography.RSA]::Create(3072)
+$outsider = [Security.Cryptography.RSA]::Create(3072)
+try {
+    # The keyless build has no production or test publisher embedded.
+    $unconfigured = Join-Path $work 'unconfigured'
+    dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o $unconfigured
+    if ($LASTEXITCODE -ne 0) { throw 'Unconfigured launcher publish failed' }
+    Invoke-Launcher (Join-Path $unconfigured 'DISM GUI Launcher.exe') @('--status') $false 'Publisher key is not configured'
+    $keyFile = Join-Path $work 'fixture-public.spki'
+    [IO.File]::WriteAllBytes($keyFile,$publisher.ExportSubjectPublicKeyInfo())
+    $launcherBuild = Join-Path $work 'keyed-build'
+    dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false "-p:IndependentPublisherKeyFile=$keyFile" -p:IndependentInitialRelease=1.2.2 -o $launcherBuild
+    if ($LASTEXITCODE -ne 0) { throw 'Keyed test launcher publish failed' }
+    $launcherDir = Join-Path $work 'private-launcher'
+    New-PrivateDirectory $launcherDir
+    $exe = Join-Path $launcherDir 'DISM GUI Launcher.exe'
+    [IO.File]::Copy((Join-Path $launcherBuild 'DISM GUI Launcher.exe'),$exe,$false)
+    $initial = Join-Path $work 'initial'
+    $update = Join-Path $work 'update'
+    $wrong = Join-Path $work 'wrong-publisher'
+    $badHealth = Join-Path $work 'wrong-version'
+    New-SignedPackage $initial $PreviousGui '1.2.2' $publisher
+    New-SignedPackage $update $NewGui '1.2.3' $publisher
+    New-SignedPackage $wrong $PreviousGui '1.2.2' $outsider
+    New-SignedPackage $badHealth $NewGui '1.2.4' $publisher
+    Invoke-Launcher $exe @('--install',$wrong) $false 'Publisher signature verification failed'
+    if (Test-Path -LiteralPath (Join-Path $launcherDir 'state')) { throw 'Wrong publisher created installation state.' }
+    Invoke-Launcher $exe @('--install',$initial) $true '^INSTALLED\|1\.2\.2\|[0-9]+$'
+    Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.2$')
+    Invoke-Launcher $exe @('--install',$initial) $false 'already exists'
+    Invoke-Launcher $exe @('--update',$update) $true '^UPDATED\|1\.2\.3\|[0-9]+$'
+    Invoke-Launcher $exe @('--update',$badHealth) $false 'did not match the signed release identity'
+    Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
+    Invoke-Launcher $exe @('--health') $true '^HEALTHY\|1\.2\.3\|[0-9]+$'
+    Invoke-Launcher $exe @('--update',$update) $false 'Replay, downgrade or same-version release rejected'
+    Invoke-Launcher $exe @('--launch','arbitrary.exe') $false 'Unexpected launcher arguments'
+    # Real long-running window through the separate launcher executable.
+    $parent = [Diagnostics.Process]::new()
+    $parent.StartInfo = New-LaunchInfo $exe @('--launch')
+    $started = $false
+    $child = $null
+    try {
+        if (-not $parent.Start()) { throw 'Standalone GUI launcher did not start.' }
+        $started = $true
+        $ready = $parent.StandardOutput.ReadLineAsync()
+        if (-not $ready.Wait(150000) -or $ready.Result -cnotmatch '^SESSION\|([0-9]+)\|([0-9]+)$') { throw 'Standalone GUI session did not become ready.' }
+        $childId = [int]$Matches[1]
+        $expectedExe = Join-Path $launcherDir "state/versions/$($env:TARGET_ARCH)/1.2.3/DISM GUI Independent.exe"
+        $actual = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$childId"
+        if ($null -eq $actual -or $actual.ParentProcessId -ne $parent.Id -or $actual.ExecutablePath -ine $expectedExe) {
+            # Compare normalized paths because Join-Path may preserve slashes.
+            if ($null -eq $actual -or $actual.ParentProcessId -ne $parent.Id -or $actual.ExecutablePath -ine [IO.Path]::GetFullPath($expectedExe)) { throw 'Unexpected launched child identity.' }
+        }
+        $child = [Diagnostics.Process]::GetProcessById($childId)
+        Invoke-Launcher $exe @('--status') $false 'Launcher blocked:'
+        $child.Refresh()
+        if (-not $child.CloseMainWindow() -or -not $child.WaitForExit(15000)) { throw 'Standalone GUI did not close gracefully.' }
+        if (-not $parent.WaitForExit(15000) -or $parent.ExitCode -ne 0) { throw 'Standalone launcher did not finish cleanly.' }
+        Write-Host 'PASS: standalone authenticated GUI ran with exclusive journal and graceful exit'
+    } finally {
+        if ($started -and -not $parent.HasExited) { $parent.Kill($true); $parent.WaitForExit() }
+        if ($null -ne $child) { $child.Dispose() }
+        $parent.Dispose()
+    }
+    Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
+} finally {
+    $publisher.Dispose()
+    $outsider.Dispose()
+}

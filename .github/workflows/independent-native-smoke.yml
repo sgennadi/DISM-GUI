@@ -2,14 +2,14 @@ name: Independent native WIM smoke tests
 on:
   push:
     branches: [feature/independent-net11-reimplementation]
-    paths: ['independent/**', 'tests/independent-native/**', '.github/workflows/independent-native-smoke.yml']
+    paths: ['independent/**', 'independent-launcher/**', 'tests/independent-native/**', '.github/workflows/independent-native-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   native:
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
