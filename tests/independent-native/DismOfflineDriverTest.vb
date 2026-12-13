@@ -60,7 +60,7 @@ Namespace NativeSmoke
             Return Convert.ToHexString(SHA256.HashData(stream))
         End Function
 
-        Private Sub ConfirmInstalled(records As IReadOnlyList(Of DismDriverRecord), mounted As DismMountRecord, details As DismInfDetails, expectedHash As String, report As String)
+        Private Sub ConfirmInstalled(records As IReadOnlyList(Of DismDriverRecord), mounted As DismMountRecord, details As DismInfDetails, expectedHash As String, audit As DismPackageAuditResult, dependencies As DismInfDependencyResult, report As String)
             Dim matches As New List(Of DismDriverRecord)()
             For Each record In records
                 If record.InBox OrElse Not DismDriverComparison.SameOriginal(details.Package, record) OrElse Not DismDriverComparison.SameText(details.Package.Version, record.Version) OrElse Not DismDriverComparison.SameText(details.Package.DriverDate, record.DriverDate) OrElse Not DismDriverComparison.SameText(details.Package.Provider, record.Provider) OrElse Not DismDriverComparison.SameText(details.Package.ClassName, record.ClassName) Then Continue For
@@ -69,6 +69,11 @@ Namespace NativeSmoke
                 If String.Equals(fingerprint.Sha256, expectedHash, StringComparison.OrdinalIgnoreCase) Then matches.Add(record)
             Next
             Require(matches.Count = 1, "Committed WIM did not contain one matching INF: " & details.Package.OriginalFile)
+            Dim members = DismNativeInventory.FingerprintMountedStorePackage(mounted, details, audit, dependencies, expectedHash, CancellationToken.None)
+            For Each pair In members.OrderBy(Function(item) item.Key, StringComparer.OrdinalIgnoreCase)
+                Log(report, "Persisted DriverStore: " & matches(0).PublishedName & " | " & pair.Key & " | SHA256=" & pair.Value)
+            Next
+            Log(report, "PASS: DriverStore INF, CAT and declared payload bytes verified | " & matches(0).PublishedName & " | files=" & members.Count)
         End Sub
 
         Private Function Scenario(item As DismInfCandidate) As String
@@ -227,10 +232,10 @@ Namespace NativeSmoke
                     Dim records = DismNativeInventory.ReadMountedDrivers(ro)
                     For Each candidate In selected
                         If candidate.CopyInfGraph Is Nothing Then
-                            ConfirmInstalled(records, ro, candidate.Details, candidate.Fingerprint, report)
+                            ConfirmInstalled(records, ro, candidate.Details, candidate.Fingerprint, candidate.PackageAudit, candidate.DependencyAudit, report)
                         Else
                             For Each node In candidate.CopyInfGraph.Nodes
-                                ConfirmInstalled(records, ro, node.Details, node.InfSha256, report)
+                                ConfirmInstalled(records, ro, node.Details, node.InfSha256, node.PackageAudit, node.Dependencies, report)
                                 Log(report, "Persisted CopyINF: " & node.RelativeInf)
                             Next
                         End If

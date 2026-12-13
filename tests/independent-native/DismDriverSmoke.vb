@@ -17,6 +17,16 @@ Namespace NativeSmoke
             For Each invalid In New String() {"pci.inf", "..\oem1.inf", "oem1.inf:stream", "oem1.inf.", "oem1.inf" & vbLf, "C:\oem1.inf"}
                 Require(Not DismNativeInventory.IsPublishedOemInfName(invalid), "noncanonical published INF name rejected")
             Next
+            Require(DismNativeInventory.SafeStoreRelativePath("sub/payload.sys") = "sub\payload.sys", "DriverStore relative payload path normalized")
+            For Each invalid In New String() {"..\payload.sys", "C:\payload.sys", "a:stream", "folder\\x.sys", "file.sys.", "file.sys ", "folder\..\file.sys"}
+                Dim rejected As Boolean = False
+                Try
+                    DismNativeInventory.SafeStoreRelativePath(invalid)
+                Catch ex As IOException
+                    rejected = True
+                End Try
+                Require(rejected, "unsafe DriverStore relative member rejected")
+            Next
             Require(DismNativeInventory.IsMountedInfTagAllowed(0UI) AndAlso DismNativeInventory.IsMountedInfTagAllowed(&H80000008UI), "ordinary and WIM Mount leaf tags accepted")
             For Each invalid In New UInteger() {&HA0000003UI, &HA000000CUI, &H80000017UI, &H9000001AUI, &H8000FFFFUI}
                 Require(Not DismNativeInventory.IsMountedInfTagAllowed(invalid), "junction, symlink, WOF, cloud and unknown tags rejected")

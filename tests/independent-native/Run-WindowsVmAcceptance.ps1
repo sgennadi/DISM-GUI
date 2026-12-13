@@ -284,6 +284,8 @@ try {
         $index = if ($arch -eq 'x64') { 2 } else { 1 }
         $iso = Join-Path $work 'evaluation.iso'
         $install = Join-Path $work 'install.wim'
+        $boot = Join-Path $work 'boot.wim'
+        $bootIndex = 0
         try {
             $free = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($work)).AvailableFreeSpace
             if ($free -lt 20GB) { throw 'BLOCKED: less than 20 GiB available for full Windows evaluation media.' }
@@ -299,15 +301,32 @@ try {
                 $actualArch = [string]$metadata.Architecture
                 if (($arch -eq 'arm64' -and $actualArch -notin @('12','arm64','aarch64')) -or ($arch -eq 'x64' -and $actualArch -notin @('9','amd64','x64'))) { throw "Unexpected evaluation WIM architecture: $actualArch" }
                 Write-Host "Evaluation image: $($metadata.ImageName), architecture=$actualArch, index=$index"
+                # Use genuine Setup WinPE from the same official ISO, including
+                # ARM64 where the hosted VM has no readable recovery WIM.
+                $bootSource = Join-Path $root 'sources\boot.wim'
+                if (Test-Path -LiteralPath $bootSource -PathType Leaf) {
+                    try {
+                        Copy-Item -LiteralPath $bootSource -Destination $boot
+                        $bootImages = @(Get-WindowsImage -ImagePath $boot)
+                        $candidateIndex = if ($bootImages.Count -ge 2) { 2 } else { 1 }
+                        $bootMetadata = Get-WindowsImage -ImagePath $boot -Index $candidateIndex
+                        $bootArch = [string]$bootMetadata.Architecture
+                        if (($arch -eq 'arm64' -and $bootArch -notin @('12','arm64','aarch64')) -or ($arch -eq 'x64' -and $bootArch -notin @('9','amd64','x64'))) { throw "Unexpected boot WIM architecture: $bootArch" }
+                        $bootIndex = $candidateIndex
+                        Write-Host "Evaluation boot.wim: $($bootMetadata.ImageName), architecture=$bootArch, index=$bootIndex"
+                    } catch { $report.Notes += ('Setup WinPE fixture: ' + $_.Exception.Message) }
+                } else { $report.Notes += 'Evaluation ISO has no standalone boot.wim.' }
             } finally {
                 Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue | Out-Null
                 Remove-Item -LiteralPath $iso -Force -ErrorAction SilentlyContinue
             }
             Invoke-RealImage $install $index 'FullWindows'
+            Remove-Item -LiteralPath $install -Force -ErrorAction SilentlyContinue
+            if ($bootIndex -gt 0) { Invoke-RealImage $boot $bootIndex 'SetupWinPE' }
         } catch {
             $report.Notes += ('Full Windows fixture: ' + $_.Exception.Message)
         } finally {
-            Remove-Item -LiteralPath $install,$iso -Force -ErrorAction SilentlyContinue
+            Remove-Item -LiteralPath $install,$boot,$iso -Force -ErrorAction SilentlyContinue
         }
     }
 
@@ -317,7 +336,7 @@ try {
     if ($missing.Count) { $report.Notes += ('Real signed scenario coverage missing: ' + ($missing -join ', ')) }
     if ($failed.Count) { $report.Result = 'FAIL_REAL_SERVICING' }
     elseif ($passed.Count -eq 0) { $report.Result = 'BLOCKED_NO_REAL_TEST_PASSED' }
-    elseif ($missing.Count -or -not @($passed | Where-Object Kind -eq 'FullWindows').Count) { $report.Result = 'PARTIAL_REAL_SERVICING' }
+    elseif ($missing.Count -or -not @($passed | Where-Object Kind -eq 'FullWindows').Count -or -not @($passed | Where-Object Kind -eq 'SetupWinPE').Count) { $report.Result = 'PARTIAL_REAL_SERVICING' }
     else { $report.Result = 'PASS_REAL_WINDOWS_SERVICING'; $exitCode = 0 }
 } catch {
     $report.Result = 'BLOCKED_OR_FAILED'
