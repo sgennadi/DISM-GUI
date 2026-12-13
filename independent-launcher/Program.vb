@@ -30,10 +30,10 @@ Namespace IndependentDismLauncher
                 If resource.Length < 1 OrElse resource.Length > 4096 Then Throw New SecurityException("Invalid embedded publisher key size.")
                 Dim bytes(CInt(resource.Length) - 1) As Byte
                 resource.ReadExactly(bytes)
-                Using rsa = RSA.Create()
+                Using publisher = RSA.Create()
                     Dim consumed As Integer
-                    rsa.ImportSubjectPublicKeyInfo(bytes, consumed)
-                    If consumed <> bytes.Length OrElse rsa.KeySize < 3072 OrElse rsa.KeySize > 8192 Then Throw New SecurityException("Invalid embedded publisher public key.")
+                    publisher.ImportSubjectPublicKeyInfo(bytes, consumed)
+                    If consumed <> bytes.Length OrElse publisher.KeySize < 3072 OrElse publisher.KeySize > 8192 Then Throw New SecurityException("Invalid embedded publisher public key.")
                 End Using
                 Return bytes
             End Using
