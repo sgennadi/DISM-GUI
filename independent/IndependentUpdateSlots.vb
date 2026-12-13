@@ -190,27 +190,39 @@ Namespace IndependentDismGui
 
         Private ReadOnly journal As IndependentUpdateJournal
         Private ReadOnly payload As IndependentUpdatePayloadLease
+        Private ReadOnly previousPayload As IndependentUpdatePayloadLease
         Private ReadOnly trialVersion As Version
         Private resolved As Boolean
         Private closed As Boolean
         Public ReadOnly Property CandidateDirectory As String
         Public ReadOnly Property PreviousDirectory As String
 
-        Private Sub New(journal As IndependentUpdateJournal, payload As IndependentUpdatePayloadLease, trialVersion As Version, candidate As String, previous As String)
+        Private Sub New(journal As IndependentUpdateJournal, payload As IndependentUpdatePayloadLease, previousPayload As IndependentUpdatePayloadLease, trialVersion As Version, candidate As String, previous As String)
             Me.journal = journal
             Me.payload = payload
+            Me.previousPayload = previousPayload
             Me.trialVersion = trialVersion
             CandidateDirectory = candidate
             PreviousDirectory = previous
         End Sub
 
-        Friend Shared Function Prepare(protectedRoot As String, manifest As IndependentUpdateManifest, archivePath As String, runningVersion As Version, cancellation As CancellationToken) As IndependentUpdateTrial
+        Friend Shared Function Prepare(protectedRoot As String, manifest As IndependentUpdateManifest, archivePath As String, runningVersion As Version, trustedPublisherSpki As Byte(), cancellation As CancellationToken) As IndependentUpdateTrial
             cancellation.ThrowIfCancellationRequested()
+            If manifest Is Nothing Then Throw New ArgumentNullException(NameOf(manifest))
             Dim journal = IndependentUpdateJournal.Open(protectedRoot)
             Dim payload As IndependentUpdatePayloadLease = Nothing
+            Dim previousPayload As IndependentUpdatePayloadLease = Nothing
             Dim transferred As Boolean = False
             Try
+                ' Reauthenticate both releases against the same independently
+                ' pinned key. A manifest verified under another key cannot
+                ' enter an existing installation's trial.
+                If trustedPublisherSpki Is Nothing Then Throw New SecurityException("Missing pinned publisher key.")
+                Dim key = CType(trustedPublisherSpki.Clone(), Byte())
+                manifest = IndependentUpdateManifest.Verify(manifest.CopySignedManifest(), manifest.CopyDetachedSignature(), key, journal.State.Confirmed, journal.State.Architecture)
                 Dim pending = journal.State.BeginTrial(manifest, runningVersion)
+                previousPayload = IndependentUpdateProof.OpenPayload(Path.GetFullPath(protectedRoot), journal.State, key, cancellation)
+                previousPayload.CheckFileSet(cancellation)
                 Dim slots = Path.Combine(Path.GetFullPath(protectedRoot), "versions", pending.Architecture)
                 If Not Directory.Exists(slots) Then Throw New DirectoryNotFoundException("Version storage has not been provisioned.")
                 IndependentUpdateAccess.RequireDirectory(Path.GetDirectoryName(slots))
@@ -236,15 +248,23 @@ Namespace IndependentDismGui
                 ' release without its authentication material.
                 IndependentUpdateProof.Save(Path.GetFullPath(protectedRoot), manifest, archivePath, cancellation)
                 payload.CheckFileSet(cancellation)
+                previousPayload.CheckFileSet(cancellation)
                 cancellation.ThrowIfCancellationRequested()
                 journal.BeginTrial(manifest, runningVersion)
-                Dim trial As New IndependentUpdateTrial(journal, payload, manifest.ReleaseVersion, candidate, previous)
+                Dim trial As New IndependentUpdateTrial(journal, payload, previousPayload, manifest.ReleaseVersion, candidate, previous)
                 transferred = True
                 Return trial
             Finally
                 If Not transferred Then
-                    If payload IsNot Nothing Then payload.Dispose()
-                    journal.Dispose()
+                    Try
+                        If payload IsNot Nothing Then payload.Dispose()
+                    Finally
+                        Try
+                            If previousPayload IsNot Nothing Then previousPayload.Dispose()
+                        Finally
+                            journal.Dispose()
+                        End Try
+                    End Try
                 End If
             End Try
         End Function
@@ -269,6 +289,7 @@ Namespace IndependentDismGui
         Friend Sub VerifyPendingPayload(cancellation As CancellationToken)
             If closed OrElse resolved Then Throw New InvalidOperationException("Update trial is no longer pending.")
             payload.CheckFileSet(cancellation)
+            previousPayload.CheckFileSet(cancellation)
             cancellation.ThrowIfCancellationRequested()
         End Sub
 
@@ -300,7 +321,11 @@ Namespace IndependentDismGui
                 Try
                     payload.Dispose()
                 Finally
-                    journal.Dispose()
+                    Try
+                        previousPayload.Dispose()
+                    Finally
+                        journal.Dispose()
+                    End Try
                 End Try
             End Try
         End Sub

@@ -167,6 +167,15 @@ Namespace IndependentDismGui
             payload.CheckFileSet(cancellation)
         End Sub
 
+        ' The installer/launcher can explicitly test the initial or restored
+        ' signed version without changing activation history.
+        Friend Function RunStartupHealth(cancellation As CancellationToken) As Integer
+            CheckPayload(cancellation)
+            Dim dpi = IndependentUpdateHealth.Run(ReleaseDirectory, Architecture, ReleaseVersion, cancellation)
+            CheckPayload(cancellation)
+            Return dpi
+        End Function
+
         Public Sub Dispose() Implements IDisposable.Dispose
             If closed Then Return
             closed = True

@@ -47,8 +47,9 @@ Namespace NativeSmoke
         End Sub
 
         Public Sub Run(args As String())
-            If args.Length <> 2 Then Throw New ArgumentException("Expected published GUI fixture directory.")
+            If args.Length <> 3 Then Throw New ArgumentException("Expected new and previous published GUI fixture directories.")
             Dim gui = Path.GetFullPath(args(1))
+            Dim previousGui = Path.GetFullPath(args(2))
             Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
             Dim current As New Version(1, 2, 2)
             Dim nextVersion As New Version(1, 2, 3)
@@ -63,32 +64,77 @@ Namespace NativeSmoke
             RejectReply(Nothing, challenge, architecture, nextVersion)
             RejectReply(New String("X"c, 4097), challenge, architecture, nextVersion)
             RejectReply(valid.Replace("1.2.3.0", "1.2.3.1", StringComparison.Ordinal), challenge, architecture, nextVersion)
-            Dim root = Path.Combine(Path.GetTempPath(), "update-launch-" & Guid.NewGuid().ToString("N"))
-            Dim acl As New DirectorySecurity()
-            acl.SetAccessRuleProtection(True, False)
-            Using identity = WindowsIdentity.GetCurrent()
-                For Each sid In New SecurityIdentifier() {identity.User, New SecurityIdentifier(WellKnownSidType.LocalSystemSid, Nothing), New SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, Nothing)}
-                    acl.AddAccessRule(New FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit Or InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
-                Next
-            End Using
-            FileSystemAclExtensions.CreateDirectory(acl, root)
+            Dim workspace = Path.Combine(Path.GetTempPath(), "update-launch-" & Guid.NewGuid().ToString("N"))
+            IndependentUpdateAccess.CreatePrivateRoot(workspace)
+            Dim root = Path.Combine(workspace, "install")
             Try
-                Dim previous = Path.Combine(root, "versions", architecture, current.ToString(3))
-                Directory.CreateDirectory(previous)
-                Dim oldExe = Path.Combine(previous, IndependentUpdateArchive.ExecutableName)
-                File.WriteAllBytes(oldExe, New Byte() {7})
-                Using journal = IndependentUpdateJournal.Provision(root, architecture, current)
-                End Using
-                Using publisher = RSA.Create(3072)
-                    Dim first = MakeRelease(root, gui, architecture, nextVersion, current, publisher)
-                    Using trial = IndependentUpdateTrial.Prepare(root, first.Manifest, first.Archive, current, CancellationToken.None)
+                Using publisher = RSA.Create(3072), outsider = RSA.Create(3072)
+                    Dim pinnedKey = publisher.ExportSubjectPublicKeyInfo()
+                    Dim baseline = MakeRelease(workspace, previousGui, architecture, current, New Version(1, 2, 1), publisher)
+                    Dim rejected As Boolean = False
+                    Try
+                        IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, outsider.ExportSubjectPublicKeyInfo(), CancellationToken.None)
+                    Catch ex As SecurityException
+                        rejected = True
+                    End Try
+                    Require(rejected AndAlso Not Directory.Exists(root), "initial installation rejects untrusted signing key before creating state")
+                    IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, pinnedKey, CancellationToken.None)
+                    Dim oldExe As String
+                    Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                        Require(confirmed.RunStartupHealth(CancellationToken.None) >= 48, "actual initial signed GUI passes startup health")
+                        oldExe = Path.Combine(confirmed.ReleaseDirectory, IndependentUpdateArchive.ExecutableName)
+                    End Using
+                    Dim oldHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe)))
+                    rejected = False
+                    Try
+                        IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, pinnedKey, CancellationToken.None)
+                    Catch ex As SecurityException
+                        rejected = True
+                    End Try
+                    Require(rejected, "initial provisioning refuses to reset an existing installation")
+                    Dim first = MakeRelease(workspace, gui, architecture, nextVersion, current, publisher)
+                    Dim forgedDir = Path.Combine(workspace, "other-publisher")
+                    Directory.CreateDirectory(forgedDir)
+                    Dim forged = MakeRelease(forgedDir, gui, architecture, nextVersion, current, outsider)
+                    rejected = False
+                    Try
+                        Using invalidTrial = IndependentUpdateTrial.Prepare(root, forged.Manifest, forged.Archive, current, pinnedKey, CancellationToken.None)
+                        End Using
+                    Catch ex As SecurityException
+                        rejected = True
+                    End Try
+                    Require(rejected, "manifest authenticated under another publisher cannot enter trial")
+                    ' A corrupted previous release must block a new trial,
+                    ' before creating the candidate or publishing pending.
+                    Dim oldProof = IndependentUpdateProof.ProofDirectory(root, architecture, current)
+                    Dim oldSignature = Path.Combine(oldProof, "release.sig")
+                    Dim oldSignatureBytes = File.ReadAllBytes(oldSignature)
+                    File.Delete(oldSignature)
+                    rejected = False
+                    Try
+                        Using invalidTrial = IndependentUpdateTrial.Prepare(root, first.Manifest, first.Archive, current, pinnedKey, CancellationToken.None)
+                        End Using
+                    Catch ex As FileNotFoundException
+                        rejected = True
+                    Finally
+                        File.WriteAllBytes(oldSignature, oldSignatureBytes)
+                    End Try
+                    Require(rejected AndAlso Not Directory.Exists(Path.Combine(root, "versions", architecture, nextVersion.ToString(3))), "missing previous proof blocks trial before staging")
+                    Using trial = IndependentUpdateTrial.Prepare(root, first.Manifest, first.Archive, current, pinnedKey, CancellationToken.None)
+                        Dim oldLocked As Boolean = False
+                        Try
+                            Using writer As New FileStream(oldExe, FileMode.Open, FileAccess.Write, FileShare.Read)
+                            End Using
+                        Catch ex As IOException
+                            oldLocked = True
+                        End Try
+                        Require(oldLocked, "previous release bytes locked throughout trial")
                         Dim dpi = trial.RunStartupHealthAndConfirm(CancellationToken.None)
                         Require(dpi >= 48, "actual signed GUI fixture started from locked trial slot; DPI=" & dpi)
                     End Using
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(nextVersion) AndAlso journal.State.Pending Is Nothing, "real candidate health confirms activation journal")
                     End Using
-                    Dim pinnedKey = publisher.ExportSubjectPublicKeyInfo()
                     Dim confirmedDirectory As String
                     Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
                         confirmed.CheckPayload(CancellationToken.None)
@@ -104,9 +150,9 @@ Namespace NativeSmoke
                         Require(blocked, "confirmed executable locked while launcher lease is held")
                     End Using
                     Dim wrongVersion As New Version(1, 2, 4)
-                    Dim second = MakeRelease(root, gui, architecture, wrongVersion, nextVersion, publisher)
-                    Dim rejected As Boolean
-                    Using trial = IndependentUpdateTrial.Prepare(root, second.Manifest, second.Archive, nextVersion, CancellationToken.None)
+                    Dim second = MakeRelease(workspace, gui, architecture, wrongVersion, nextVersion, publisher)
+                    rejected = False
+                    Using trial = IndependentUpdateTrial.Prepare(root, second.Manifest, second.Archive, nextVersion, pinnedKey, CancellationToken.None)
                         Try
                             trial.RunStartupHealthAndConfirm(CancellationToken.None)
                         Catch ex As SecurityException
@@ -118,8 +164,8 @@ Namespace NativeSmoke
                         Require(journal.State.Confirmed.Equals(nextVersion) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(wrongVersion), "failed actual candidate rolled back without replay")
                     End Using
                     Dim cancelledVersion As New Version(1, 2, 5)
-                    Dim third = MakeRelease(root, gui, architecture, cancelledVersion, nextVersion, publisher)
-                    Using trial = IndependentUpdateTrial.Prepare(root, third.Manifest, third.Archive, nextVersion, CancellationToken.None)
+                    Dim third = MakeRelease(workspace, gui, architecture, cancelledVersion, nextVersion, publisher)
+                    Using trial = IndependentUpdateTrial.Prepare(root, third.Manifest, third.Archive, nextVersion, pinnedKey, CancellationToken.None)
                         Using stopSource As New CancellationTokenSource()
                             stopSource.Cancel()
                             rejected = False
@@ -182,10 +228,10 @@ Namespace NativeSmoke
                         rejected = True
                     End Try
                     Require(rejected, "tampered confirmed executable rejected despite valid signed proof")
-                    Require(File.ReadAllBytes(oldExe)(0) = 7, "real trial never overwrites previous executable")
+                    Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe))) = oldHash, "real trial never overwrites previous executable")
                 End Using
             Finally
-                Directory.Delete(root, True)
+                Directory.Delete(workspace, True)
             End Try
         End Sub
     End Module

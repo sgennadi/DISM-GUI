@@ -206,7 +206,13 @@ Invoke-GuiHealth (Join-Path $withoutNative 'DISM GUI Independent.exe') $challeng
 
 # Real signed-fixture trial uses ephemeral test keys only. This publish's
 # explicit version is a test identity, not a production version change.
-& (Join-Path $out 'NativeSmoke.exe') --update-launch-test $guiOut
+$previousGuiOut = Join-Path $work 'published-previous-gui'
+dotnet publish independent/DismGui.Independent.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -p:Version=1.2.2 -o $previousGuiOut
+if ($LASTEXITCODE -ne 0) { throw 'Previous GUI fixture publish failed' }
+$previousNative = Join-Path $previousGuiOut "native/$($env:TARGET_ARCH)"
+New-Item -ItemType Directory -Path $previousNative -Force | Out-Null
+Get-ChildItem -LiteralPath $guiNative -File -Filter '*.dll' | Copy-Item -Destination $previousNative
+& (Join-Path $out 'NativeSmoke.exe') --update-launch-test $guiOut $previousGuiOut
 if ($LASTEXITCODE -ne 0) { throw 'Real update startup trial failed' }
 
 

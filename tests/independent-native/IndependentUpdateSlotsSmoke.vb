@@ -29,28 +29,29 @@ Namespace NativeSmoke
             End Using
             Dim bytes = File.ReadAllBytes(archivePath)
             Dim manifest = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(New With {.schema = 1, .product = IndependentUpdateManifest.ProductId, .channel = "stable", .architecture = architecture, .version = version, .asset = name, .bytes = bytes.Length, .sha256 = Convert.ToHexString(SHA256.HashData(bytes))}))
-            Return (archivePath, IndependentUpdateManifest.Verify(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), New Version(1, 0, 0), architecture))
+            Return (archivePath, IndependentUpdateManifest.VerifyConfirmed(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), Version.Parse(version), architecture))
         End Function
 
         Public Sub Run()
-            Dim root = Path.Combine(Path.GetTempPath(), "update-slots-" & Guid.NewGuid().ToString("N"))
+            Dim workspace = Path.Combine(Path.GetTempPath(), "update-slots-" & Guid.NewGuid().ToString("N"))
+            IndependentUpdateAccess.CreatePrivateRoot(workspace)
+            Dim root = Path.Combine(workspace, "install")
             Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
             Dim executableHash = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(Environment.ProcessPath)))
             Dim original = Path.Combine(root, "versions", architecture, "1.0.0")
-            IndependentUpdateAccess.CreatePrivateRoot(root)
-            Directory.CreateDirectory(original)
             Dim oldExe = Path.Combine(original, IndependentUpdateArchive.ExecutableName)
-            File.WriteAllBytes(oldExe, New Byte() {7})
             Dim current As New Version(1, 0, 0)
             Try
-                Using journal = IndependentUpdateJournal.Provision(root, architecture, current)
-                End Using
                 Using publisher = RSA.Create(3072)
-                    Dim first = MakeRelease(root, publisher, "1.1.0", architecture)
+                    Dim pinnedKey = publisher.ExportSubjectPublicKeyInfo()
+                    Dim baseline = MakeRelease(workspace, publisher, "1.0.0", architecture)
+                    IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, pinnedKey, CancellationToken.None)
+                    Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe))) = executableHash, "initial release installed from authenticated archive")
+                    Dim first = MakeRelease(workspace, publisher, "1.1.0", architecture)
                     Dim failedSlot As String
-                    Using trial = IndependentUpdateTrial.Prepare(root, first.Manifest, first.Archive, current, CancellationToken.None)
+                    Using trial = IndependentUpdateTrial.Prepare(root, first.Manifest, first.Archive, current, pinnedKey, CancellationToken.None)
                         failedSlot = trial.CandidateDirectory
-                        Require(trial.PreviousDirectory = original AndAlso File.ReadAllBytes(oldExe)(0) = 7, "side-by-side trial preserves original executable")
+                        Require(trial.PreviousDirectory = original AndAlso Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe))) = executableHash, "side-by-side trial preserves original executable")
                         Dim candidateExe = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
                         Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(candidateExe))) = executableHash, "trial contains exact signed native executable bytes")
                         Dim blocked As Boolean = False
@@ -75,7 +76,7 @@ Namespace NativeSmoke
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Pending Is Nothing AndAlso journal.State.Confirmed.Equals(current) AndAlso journal.State.HighWater.Equals(first.Manifest.ReleaseVersion), "unconfirmed trial rolls back and retains replay floor")
                     End Using
-                    Require(File.ReadAllBytes(oldExe)(0) = 7 AndAlso Directory.Exists(failedSlot), "rollback preserves original and failed slot for diagnosis")
+                    Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe))) = executableHash AndAlso Directory.Exists(failedSlot), "rollback preserves original and failed slot for diagnosis")
                     Dim altered = Path.Combine(failedSlot, IndependentUpdateArchive.ExecutableName)
                     Dim alteredInfo As New FileInfo(altered)
                     Dim weakAcl = FileSystemAclExtensions.GetAccessControl(alteredInfo)
@@ -114,23 +115,23 @@ Namespace NativeSmoke
                         rejected = True
                     End Try
                     Require(rejected, "same-length modified release file rejected")
-                    Dim second = MakeRelease(root, publisher, "1.2.0", architecture)
-                    Using trial = IndependentUpdateTrial.Prepare(root, second.Manifest, second.Archive, current, CancellationToken.None)
+                    Dim second = MakeRelease(workspace, publisher, "1.2.0", architecture)
+                    Using trial = IndependentUpdateTrial.Prepare(root, second.Manifest, second.Archive, current, pinnedKey, CancellationToken.None)
                         trial.VerifyPendingPayload(CancellationToken.None)
                         ' Verification alone must not activate the candidate.
                     End Using
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(current) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(second.Manifest.ReleaseVersion), "payload verification alone cannot confirm a trial")
-                        Dim third = MakeRelease(root, publisher, "1.3.0", architecture)
+                        Dim third = MakeRelease(workspace, publisher, "1.3.0", architecture)
                         journal.BeginTrial(third.Manifest, current)
                     End Using
                     Dim recovered = IndependentUpdateTrial.RecoverInterrupted(root)
                     Require(recovered.Confirmed.Equals(current) AndAlso recovered.Pending Is Nothing AndAlso recovered.HighWater.Equals(New Version(1, 3, 0)), "interrupted trial recovers last confirmed version")
-                    Require(File.ReadAllBytes(oldExe)(0) = 7, "all trial transitions preserve earlier release bytes")
-                    Dim wrongRole = MakeRelease(root, publisher, "1.4.0", architecture, True)
+                    Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe))) = executableHash, "all trial transitions preserve earlier release bytes")
+                    Dim wrongRole = MakeRelease(workspace, publisher, "1.4.0", architecture, True)
                     rejected = False
                     Try
-                        Using trial = IndependentUpdateTrial.Prepare(root, wrongRole.Manifest, wrongRole.Archive, current, CancellationToken.None)
+                        Using trial = IndependentUpdateTrial.Prepare(root, wrongRole.Manifest, wrongRole.Archive, current, pinnedKey, CancellationToken.None)
                         End Using
                     Catch ex As SecurityException
                         rejected = True
@@ -160,7 +161,7 @@ Namespace NativeSmoke
                     End Using
                 End Using
             Finally
-                Directory.Delete(root, True)
+                Directory.Delete(workspace, True)
             End Try
         End Sub
     End Module
