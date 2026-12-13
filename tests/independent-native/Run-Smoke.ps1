@@ -69,7 +69,7 @@ if ($LASTEXITCODE -ne 0) { throw "Native smoke failed: $LASTEXITCODE" }
 # Exercise the actual published WinExe with redirected binary stdout, not just
 # the console smoke harness. The runtime directory contains DLLs only.
 $guiOut = Join-Path $work 'published-gui'
-dotnet publish independent/DismGui.Independent.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o $guiOut
+dotnet publish independent/DismGui.Independent.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -p:Version=1.2.3 -o $guiOut
 $guiNative = Join-Path $guiOut "native/$($env:TARGET_ARCH)"
 New-Item -ItemType Directory -Path $guiNative -Force | Out-Null
 Get-ChildItem -LiteralPath $dll[0].DirectoryName -File -Filter '*.dll' | Copy-Item -Destination $guiNative
@@ -203,3 +203,8 @@ New-Item -ItemType Directory -Path $withoutNative | Out-Null
 # Copy root application files only, leaving the verified native directory absent.
 Get-ChildItem -LiteralPath $guiOut -File | Copy-Item -Destination $withoutNative
 Invoke-GuiHealth (Join-Path $withoutNative 'DISM GUI Independent.exe') $challenge $false
+
+# Real signed-fixture trial uses ephemeral test keys only. This publish's
+# explicit version is a test identity, not a production version change.
+& (Join-Path $out 'NativeSmoke.exe') --update-launch-test $guiOut
+if ($LASTEXITCODE -ne 0) { throw 'Real update startup trial failed' }

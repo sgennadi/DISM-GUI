@@ -125,6 +125,10 @@ Namespace NativeSmoke
 
         Sub Main(args As String())
             If WimNativeStreamWorker.TryRun(args) Then Return
+            If args.Length > 0 AndAlso args(0) = "--update-launch-test" Then
+                IndependentUpdateLaunchSmoke.Run(args)
+                Return
+            End If
             If args.Length > 0 AndAlso (args(0) = "--offline-driver-test" OrElse args(0) = "--offline-driver-auto-test") Then
                 DismOfflineDriverTest.Run(args)
                 Return

@@ -179,8 +179,8 @@ Namespace IndependentDismGui
         End Sub
     End Class
 
-    ' Side-by-side trial coordination. A future trusted launcher must perform
-    ' an actual readiness handshake before confirmation; no process is started here.
+    ' Side-by-side trial coordination with an opt-in real startup handshake.
+    ' Requires a protected installation root provisioned by a trusted installer.
     Friend NotInheritable Class IndependentUpdateTrial
         Implements IDisposable
 
@@ -238,6 +238,23 @@ Namespace IndependentDismGui
             End Try
         End Function
 
+        ' Launcher entry point: confirm only a successful real child process.
+        ' The parent retains the verified payload and journal locks throughout.
+        Friend Function RunStartupHealthAndConfirm(cancellation As CancellationToken) As Integer
+            If closed OrElse resolved Then Throw New InvalidOperationException("Update trial is no longer pending.")
+            Try
+                payload.CheckFileSet(cancellation)
+                Dim dpi = IndependentUpdateHealth.Run(CandidateDirectory, journal.State.Architecture, trialVersion, cancellation)
+                ConfirmAfterHealthCheck(cancellation)
+                Return dpi
+            Catch
+                If Not resolved Then Rollback()
+                Throw
+            End Try
+        End Function
+
+        ' Low-level journal transition retained for isolated state-machine
+        ' unit tests; callers of the launcher must use RunStartupHealthAndConfirm.
         Friend Sub ConfirmAfterHealthCheck(cancellation As CancellationToken)
             If closed OrElse resolved Then Throw New InvalidOperationException("Update trial is no longer pending.")
             payload.CheckFileSet(cancellation)

@@ -1,0 +1,88 @@
+Option Strict On
+Imports System
+Imports System.Diagnostics
+Imports System.Globalization
+Imports System.IO
+Imports System.Security
+Imports System.Security.Cryptography
+Imports System.Text
+Imports System.Threading
+Imports System.Threading.Tasks
+
+Namespace IndependentDismGui
+    ' Invoked only with an authenticated, read-locked candidate inside a
+    ' separately provisioned protected installation tree. No download,
+    ' elevation, shell execution, or user-supplied command line.
+    Friend NotInheritable Class IndependentUpdateHealth
+        Private Const HealthArgument As String = "--internal-startup-health"
+        Private Const OutputLimit As Integer = 4096
+
+        Private Shared Async Function ReadBoundedAsync(reader As StreamReader, cancellation As CancellationToken) As Task(Of String)
+            Dim buffer(511) As Char
+            Dim result As New StringBuilder()
+            Do
+                Dim count = Await reader.ReadAsync(buffer.AsMemory(), cancellation).ConfigureAwait(False)
+                If count = 0 Then Return result.ToString()
+                If count > OutputLimit - result.Length Then Throw New SecurityException("Candidate health output exceeds its limit.")
+                result.Append(buffer, 0, count)
+            Loop
+        End Function
+
+        Friend Shared Function ValidateReply(reply As String, challenge As String, architecture As String, expected As Version) As Integer
+            ' Exactly one ASCII line, with the challenge from this invocation.
+            Dim text = reply
+            If text.EndsWith(vbCrLf, StringComparison.Ordinal) Then
+                text = text.Substring(0, text.Length - 2)
+            ElseIf text.EndsWith(vbLf, StringComparison.Ordinal) Then
+                text = text.Substring(0, text.Length - 1)
+            End If
+            Dim fields = text.Split("|"c)
+            Dim reported As Version = Nothing
+            Dim dpi As Integer
+            If fields.Length <> 5 OrElse fields(0) <> "READY" OrElse Not String.Equals(fields(1), challenge, StringComparison.Ordinal) OrElse Not String.Equals(fields(2), architecture, StringComparison.Ordinal) OrElse Not Version.TryParse(fields(3), reported) OrElse reported.Revision <> 0 OrElse Not IndependentUpdateState.Canonical(reported).Equals(IndependentUpdateState.Canonical(expected)) OrElse Not String.Equals(fields(3), reported.ToString(4), StringComparison.Ordinal) OrElse Not Integer.TryParse(fields(4), NumberStyles.None, CultureInfo.InvariantCulture, dpi) OrElse dpi < 48 OrElse dpi > 768 OrElse fields(4) <> dpi.ToString(CultureInfo.InvariantCulture) Then
+                Throw New SecurityException("Candidate startup response did not match the signed release identity.")
+            End If
+            Return dpi
+        End Function
+
+        Friend Shared Function Run(candidateDirectory As String, architecture As String, expected As Version, cancellation As CancellationToken) As Integer
+            cancellation.ThrowIfCancellationRequested()
+            Dim executable = Path.Combine(candidateDirectory, IndependentUpdateArchive.ExecutableName)
+            Dim challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
+            Dim info As New ProcessStartInfo(executable) With {
+                .WorkingDirectory = candidateDirectory,
+                .UseShellExecute = False,
+                .CreateNoWindow = True,
+                .RedirectStandardOutput = True,
+                .RedirectStandardError = True,
+                .StandardOutputEncoding = New UTF8Encoding(False, True),
+                .StandardErrorEncoding = New UTF8Encoding(False, True)
+            }
+            info.ArgumentList.Add(HealthArgument)
+            info.ArgumentList.Add(challenge)
+            Using deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation), child As New Process() With {.StartInfo = info}
+                deadline.CancelAfter(TimeSpan.FromSeconds(120))
+                Dim started As Boolean = False
+                Try
+                    If Not child.Start() Then Throw New IOException("Candidate startup process did not start.")
+                    started = True
+                    Dim stdout = ReadBoundedAsync(child.StandardOutput, deadline.Token)
+                    Dim stderr = ReadBoundedAsync(child.StandardError, deadline.Token)
+                    Dim exited = child.WaitForExitAsync(deadline.Token)
+                    Task.WhenAll(New Task() {stdout, stderr, exited}).WaitAsync(deadline.Token).GetAwaiter().GetResult()
+                    cancellation.ThrowIfCancellationRequested()
+                    If child.ExitCode <> 0 OrElse stderr.Result.Length <> 0 Then Throw New IOException("Candidate startup failed (exit " & child.ExitCode.ToString(CultureInfo.InvariantCulture) & "). " & stderr.Result)
+                    Return ValidateReply(stdout.Result, challenge, architecture, expected)
+                Catch ex As OperationCanceledException When Not cancellation.IsCancellationRequested
+                    Throw New TimeoutException("Candidate startup did not complete within its deadline.", ex)
+                Finally
+                    deadline.Cancel()
+                    If started AndAlso Not child.HasExited Then
+                        child.Kill(True)
+                        If Not child.WaitForExit(10000) Then Throw New IOException("Candidate startup process could not be terminated.")
+                    End If
+                End Try
+            End Using
+        End Function
+    End Class
+End Namespace
