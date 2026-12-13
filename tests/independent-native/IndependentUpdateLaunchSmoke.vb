@@ -183,6 +183,52 @@ Namespace NativeSmoke
                     Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
                         Require(confirmed.ReleaseVersion.Equals(nextVersion) AndAlso confirmed.ReleaseDirectory = confirmedDirectory, "rollback opens only authenticated confirmed version, not failed newer slots")
                     End Using
+                    ' Exercise a live normal GUI, not the auto-closing
+                    ' startup diagnostic. Only the disposable CI-owned
+                    ' child may be terminated on an assertion failure.
+                    Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)
+                        Using stopSource As New CancellationTokenSource()
+                            Dim observed As Boolean = False
+                            Dim exitCode = confirmed.RunGuiSession(stopSource.Token,
+                                Sub(child, dpi)
+                                    Try
+                                        Require(dpi >= 48 AndAlso Not child.HasExited, "confirmed normal GUI is alive after readiness")
+                                        Dim blocked As Boolean = False
+                                        Try
+                                            Using concurrent = IndependentUpdateJournal.Open(root)
+                                            End Using
+                                        Catch ex As IOException
+                                            blocked = True
+                                        End Try
+                                        Require(blocked, "live GUI retains exclusive activation journal")
+                                        blocked = False
+                                        Try
+                                            Using writer As New FileStream(Path.Combine(confirmedDirectory, IndependentUpdateArchive.ExecutableName), FileMode.Open, FileAccess.Write, FileShare.Read)
+                                            End Using
+                                        Catch ex As IOException
+                                            blocked = True
+                                        End Try
+                                        Require(blocked, "live GUI retains verified payload locks")
+                                        stopSource.Cancel()
+                                        Thread.Sleep(250)
+                                        Require(Not child.HasExited, "cancelling startup after readiness does not kill normal GUI")
+                                        child.Refresh()
+                                        Require(child.CloseMainWindow(), "normal GUI receives graceful close request")
+                                        Require(child.WaitForExit(15000), "normal GUI exits cleanly after window close")
+                                        observed = True
+                                    Finally
+                                        If Not child.HasExited Then
+                                            child.Kill(True)
+                                            child.WaitForExit(10000)
+                                        End If
+                                    End Try
+                                End Sub)
+                            Require(observed AndAlso exitCode = 0, "confirmed normal GUI completed its full locked session")
+                        End Using
+                    End Using
+                    Using journal = IndependentUpdateJournal.Open(root)
+                        Require(journal.State.Confirmed.Equals(nextVersion) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(cancelledVersion), "normal GUI exit preserves confirmed version and replay floor")
+                    End Using
                     Dim proofDirectory = IndependentUpdateProof.ProofDirectory(root, architecture, nextVersion)
                     Dim signaturePath = Path.Combine(proofDirectory, "release.sig")
                     Dim validSignature = File.ReadAllBytes(signaturePath)

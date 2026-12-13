@@ -176,6 +176,16 @@ Namespace IndependentDismGui
             Return dpi
         End Function
 
+        ' Open the confirmed normal GUI and retain this lease throughout
+        ' its lifetime. Do not invoke concurrently or dispose from another
+        ' thread. The optional callback is internal test instrumentation.
+        Friend Function RunGuiSession(cancellation As CancellationToken, Optional onReady As Action(Of System.Diagnostics.Process, Integer) = Nothing) As Integer
+            CheckPayload(cancellation)
+            Dim exitCode = IndependentGuiLaunch.Run(ReleaseDirectory, Architecture, ReleaseVersion, cancellation, onReady)
+            CheckPayload(CancellationToken.None)
+            Return exitCode
+        End Function
+
         Public Sub Dispose() Implements IDisposable.Dispose
             If closed Then Return
             closed = True

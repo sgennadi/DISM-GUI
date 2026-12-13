@@ -47,21 +47,35 @@ Namespace IndependentDismGui
             Return dpi
         End Function
 
-        Friend Shared Function Run(candidateDirectory As String, architecture As String, expected As Version, cancellation As CancellationToken) As Integer
-            cancellation.ThrowIfCancellationRequested()
+        ' Explicit executable and working directory. Suppress common .NET
+        ' startup-hook, profiler and diagnostic-injection overrides inherited
+        ' from a caller environment. The installer remains responsible for
+        ' OS/DLL-search trust and never elevates from user-controlled storage.
+        Friend Shared Function CreateProcessInfo(candidateDirectory As String, argument As String, challenge As String, redirectError As Boolean) As ProcessStartInfo
             Dim executable = Path.Combine(candidateDirectory, IndependentUpdateArchive.ExecutableName)
-            Dim challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
             Dim info As New ProcessStartInfo(executable) With {
                 .WorkingDirectory = candidateDirectory,
                 .UseShellExecute = False,
                 .CreateNoWindow = True,
                 .RedirectStandardOutput = True,
-                .RedirectStandardError = True,
-                .StandardOutputEncoding = New UTF8Encoding(False, True),
-                .StandardErrorEncoding = New UTF8Encoding(False, True)
+                .RedirectStandardError = redirectError,
+                .StandardOutputEncoding = New UTF8Encoding(False, True)
             }
-            info.ArgumentList.Add(HealthArgument)
+            If redirectError Then info.StandardErrorEncoding = New UTF8Encoding(False, True)
+            For Each name In New String() {"DOTNET_STARTUP_HOOKS", "DOTNET_ADDITIONAL_DEPS", "DOTNET_SHARED_STORE", "DOTNET_ROOT", "DOTNET_ROOT_X64", "DOTNET_ROOT_X86", "DOTNET_ROOT_ARM64", "DOTNET_ROOT(x86)", "DOTNET_HOST_PATH", "DOTNET_BUNDLE_EXTRACT_BASE_DIR", "DOTNET_DiagnosticPorts", "DOTNET_DefaultDiagnosticPortSuspend", "DOTNET_EnableDiagnostics", "DOTNET_EnableDiagnostics_IPC", "DOTNET_EnableDiagnostics_Debugger", "DOTNET_EnableDiagnostics_Profiler", "CORECLR_ENABLE_PROFILING", "CORECLR_PROFILER", "CORECLR_PROFILER_PATH", "CORECLR_PROFILER_PATH_32", "CORECLR_PROFILER_PATH_64", "CORECLR_PROFILER_PATH_ARM64", "COR_ENABLE_PROFILING", "COR_PROFILER", "COR_PROFILER_PATH", "COMPlus_EnableDiagnostics", "COMPlus_EnableDiagnostics_IPC", "COMPlus_EnableDiagnostics_Debugger", "COMPlus_EnableDiagnostics_Profiler"}
+                info.Environment.Remove(name)
+            Next
+            info.Environment("DOTNET_EnableDiagnostics") = "0"
+            info.Environment("COMPlus_EnableDiagnostics") = "0"
+            info.ArgumentList.Add(argument)
             info.ArgumentList.Add(challenge)
+            Return info
+        End Function
+
+        Friend Shared Function Run(candidateDirectory As String, architecture As String, expected As Version, cancellation As CancellationToken) As Integer
+            cancellation.ThrowIfCancellationRequested()
+            Dim challenge = Convert.ToHexString(RandomNumberGenerator.GetBytes(32))
+            Dim info = CreateProcessInfo(candidateDirectory, HealthArgument, challenge, True)
             Using deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation), child As New Process() With {.StartInfo = info}
                 deadline.CancelAfter(TimeSpan.FromSeconds(120))
                 Dim started As Boolean = False
