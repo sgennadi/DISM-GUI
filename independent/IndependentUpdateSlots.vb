@@ -243,7 +243,7 @@ Namespace IndependentDismGui
         Friend Function RunStartupHealthAndConfirm(cancellation As CancellationToken) As Integer
             If closed OrElse resolved Then Throw New InvalidOperationException("Update trial is no longer pending.")
             Try
-                payload.CheckFileSet(cancellation)
+                VerifyPendingPayload(cancellation)
                 Dim dpi = IndependentUpdateHealth.Run(CandidateDirectory, journal.State.Architecture, trialVersion, cancellation)
                 ConfirmAfterHealthCheck(cancellation)
                 Return dpi
@@ -253,12 +253,16 @@ Namespace IndependentDismGui
             End Try
         End Function
 
-        ' Low-level journal transition retained for isolated state-machine
-        ' unit tests; callers of the launcher must use RunStartupHealthAndConfirm.
-        Friend Sub ConfirmAfterHealthCheck(cancellation As CancellationToken)
+        ' Diagnostic check only: never changes journal state or authorizes
+        ' execution. There is no externally callable trial confirmation.
+        Friend Sub VerifyPendingPayload(cancellation As CancellationToken)
             If closed OrElse resolved Then Throw New InvalidOperationException("Update trial is no longer pending.")
             payload.CheckFileSet(cancellation)
             cancellation.ThrowIfCancellationRequested()
+        End Sub
+
+        Private Sub ConfirmAfterHealthCheck(cancellation As CancellationToken)
+            VerifyPendingPayload(cancellation)
             journal.ConfirmTrial(trialVersion)
             resolved = True
         End Sub

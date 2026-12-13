@@ -60,6 +60,9 @@ Namespace NativeSmoke
             RejectReply(valid.Replace("1.2.3.0", "1.2.4.0", StringComparison.Ordinal), challenge, architecture, nextVersion)
             RejectReply(valid & vbLf & valid, challenge, architecture, nextVersion)
             RejectReply(valid.Replace("|96", "|999", StringComparison.Ordinal), challenge, architecture, nextVersion)
+            RejectReply(Nothing, challenge, architecture, nextVersion)
+            RejectReply(New String("X"c, 4097), challenge, architecture, nextVersion)
+            RejectReply(valid.Replace("1.2.3.0", "1.2.3.1", StringComparison.Ordinal), challenge, architecture, nextVersion)
             Dim root = Path.Combine(Path.GetTempPath(), "update-launch-" & Guid.NewGuid().ToString("N"))
             Dim acl As New DirectorySecurity()
             acl.SetAccessRuleProtection(True, False)
@@ -98,6 +101,23 @@ Namespace NativeSmoke
                     Require(rejected, "signed candidate with mismatched running assembly version rejected")
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(nextVersion) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(wrongVersion), "failed actual candidate rolled back without replay")
+                    End Using
+                    Dim cancelledVersion As New Version(1, 2, 5)
+                    Dim third = MakeRelease(root, gui, architecture, cancelledVersion, nextVersion, publisher)
+                    Using trial = IndependentUpdateTrial.Prepare(root, third.Manifest, third.Archive, nextVersion, CancellationToken.None)
+                        Using stopSource As New CancellationTokenSource()
+                            stopSource.Cancel()
+                            rejected = False
+                            Try
+                                trial.RunStartupHealthAndConfirm(stopSource.Token)
+                            Catch ex As OperationCanceledException
+                                rejected = True
+                            End Try
+                        End Using
+                        Require(rejected, "cancelled startup trial rejected before launch")
+                    End Using
+                    Using journal = IndependentUpdateJournal.Open(root)
+                        Require(journal.State.Confirmed.Equals(nextVersion) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(cancelledVersion), "cancelled startup trial rolls back and preserves replay floor")
                     End Using
                     Require(File.ReadAllBytes(oldExe)(0) = 7, "real trial never overwrites previous executable")
                 End Using

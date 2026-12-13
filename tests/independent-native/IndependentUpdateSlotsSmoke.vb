@@ -62,7 +62,7 @@ Namespace NativeSmoke
                         File.WriteAllBytes(extra, New Byte() {1})
                         blocked = False
                         Try
-                            trial.ConfirmAfterHealthCheck(CancellationToken.None)
+                            trial.VerifyPendingPayload(CancellationToken.None)
                         Catch ex As SecurityException
                             blocked = True
                         End Try
@@ -89,27 +89,28 @@ Namespace NativeSmoke
                     Require(rejected, "same-length modified release file rejected")
                     Dim second = MakeRelease(root, publisher, "1.2.0", architecture)
                     Using trial = IndependentUpdateTrial.Prepare(root, second.Manifest, second.Archive, current, CancellationToken.None)
-                        trial.ConfirmAfterHealthCheck(CancellationToken.None)
+                        trial.VerifyPendingPayload(CancellationToken.None)
+                        ' Verification alone must not activate the candidate.
                     End Using
                     Using journal = IndependentUpdateJournal.Open(root)
-                        Require(journal.State.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso journal.State.Pending Is Nothing, "successful trial confirms new version slot")
+                        Require(journal.State.Confirmed.Equals(current) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(second.Manifest.ReleaseVersion), "payload verification alone cannot confirm a trial")
                         Dim third = MakeRelease(root, publisher, "1.3.0", architecture)
-                        journal.BeginTrial(third.Manifest, second.Manifest.ReleaseVersion)
+                        journal.BeginTrial(third.Manifest, current)
                     End Using
                     Dim recovered = IndependentUpdateTrial.RecoverInterrupted(root)
-                    Require(recovered.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso recovered.Pending Is Nothing AndAlso recovered.HighWater.Equals(New Version(1, 3, 0)), "interrupted trial recovers last confirmed version")
+                    Require(recovered.Confirmed.Equals(current) AndAlso recovered.Pending Is Nothing AndAlso recovered.HighWater.Equals(New Version(1, 3, 0)), "interrupted trial recovers last confirmed version")
                     Require(File.ReadAllBytes(oldExe)(0) = 7, "all trial transitions preserve earlier release bytes")
                     Dim wrongRole = MakeRelease(root, publisher, "1.4.0", architecture, True)
                     rejected = False
                     Try
-                        Using trial = IndependentUpdateTrial.Prepare(root, wrongRole.Manifest, wrongRole.Archive, second.Manifest.ReleaseVersion, CancellationToken.None)
+                        Using trial = IndependentUpdateTrial.Prepare(root, wrongRole.Manifest, wrongRole.Archive, current, CancellationToken.None)
                         End Using
                     Catch ex As SecurityException
                         rejected = True
                     End Try
                     Require(rejected, "signed DLL substituted for main executable is rejected")
                     Using journal = IndependentUpdateJournal.Open(root)
-                        Require(journal.State.Confirmed.Equals(second.Manifest.ReleaseVersion) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(New Version(1, 3, 0)), "invalid PE rejected before pending activation")
+                        Require(journal.State.Confirmed.Equals(current) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(New Version(1, 3, 0)), "invalid PE rejected before pending activation")
                     End Using
                     Using executable = File.OpenRead(Environment.ProcessPath)
                         IndependentUpdatePe.RequireNative(executable, architecture, False, "real smoke apphost")

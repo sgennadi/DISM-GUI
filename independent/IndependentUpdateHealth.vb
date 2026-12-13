@@ -1,5 +1,6 @@
 Option Strict On
 Imports System
+Imports System.Collections.Generic
 Imports System.Diagnostics
 Imports System.Globalization
 Imports System.IO
@@ -30,6 +31,7 @@ Namespace IndependentDismGui
 
         Friend Shared Function ValidateReply(reply As String, challenge As String, architecture As String, expected As Version) As Integer
             ' Exactly one ASCII line, with the challenge from this invocation.
+            If String.IsNullOrEmpty(reply) OrElse reply.Length > OutputLimit Then Throw New SecurityException("Missing or oversized candidate startup response.")
             Dim text = reply
             If text.EndsWith(vbCrLf, StringComparison.Ordinal) Then
                 text = text.Substring(0, text.Length - 2)
@@ -39,7 +41,7 @@ Namespace IndependentDismGui
             Dim fields = text.Split("|"c)
             Dim reported As Version = Nothing
             Dim dpi As Integer
-            If fields.Length <> 5 OrElse fields(0) <> "READY" OrElse Not String.Equals(fields(1), challenge, StringComparison.Ordinal) OrElse Not String.Equals(fields(2), architecture, StringComparison.Ordinal) OrElse Not Version.TryParse(fields(3), reported) OrElse reported.Revision <> 0 OrElse Not IndependentUpdateState.Canonical(reported).Equals(IndependentUpdateState.Canonical(expected)) OrElse Not String.Equals(fields(3), reported.ToString(4), StringComparison.Ordinal) OrElse Not Integer.TryParse(fields(4), NumberStyles.None, CultureInfo.InvariantCulture, dpi) OrElse dpi < 48 OrElse dpi > 768 OrElse fields(4) <> dpi.ToString(CultureInfo.InvariantCulture) Then
+            If fields.Length <> 5 OrElse Not String.Equals(fields(0), "READY", StringComparison.Ordinal) OrElse Not String.Equals(fields(1), challenge, StringComparison.Ordinal) OrElse Not String.Equals(fields(2), architecture, StringComparison.Ordinal) OrElse Not Version.TryParse(fields(3), reported) OrElse reported.Revision <> 0 OrElse Not IndependentUpdateState.Canonical(reported).Equals(IndependentUpdateState.Canonical(expected)) OrElse Not String.Equals(fields(3), reported.ToString(4), StringComparison.Ordinal) OrElse Not Integer.TryParse(fields(4), NumberStyles.None, CultureInfo.InvariantCulture, dpi) OrElse dpi < 48 OrElse dpi > 768 OrElse fields(4) <> dpi.ToString(CultureInfo.InvariantCulture) Then
                 Throw New SecurityException("Candidate startup response did not match the signed release identity.")
             End If
             Return dpi
@@ -69,7 +71,15 @@ Namespace IndependentDismGui
                     Dim stdout = ReadBoundedAsync(child.StandardOutput, deadline.Token)
                     Dim stderr = ReadBoundedAsync(child.StandardError, deadline.Token)
                     Dim exited = child.WaitForExitAsync(deadline.Token)
-                    Task.WhenAll(New Task() {stdout, stderr, exited}).WaitAsync(deadline.Token).GetAwaiter().GetResult()
+                    ' Observe each completion separately: a malformed or
+                    ' oversized stream must fail immediately, even when the
+                    ' process continues running instead of closing its pipes.
+                    Dim pending As New List(Of Task) From {stdout, stderr, exited}
+                    While pending.Count > 0
+                        Dim completed = Task.WhenAny(pending).WaitAsync(deadline.Token).GetAwaiter().GetResult()
+                        completed.GetAwaiter().GetResult()
+                        pending.Remove(completed)
+                    End While
                     cancellation.ThrowIfCancellationRequested()
                     If child.ExitCode <> 0 OrElse stderr.Result.Length <> 0 Then Throw New IOException("Candidate startup failed (exit " & child.ExitCode.ToString(CultureInfo.InvariantCulture) & "). " & stderr.Result)
                     Return ValidateReply(stdout.Result, challenge, architecture, expected)
