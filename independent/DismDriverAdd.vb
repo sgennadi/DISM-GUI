@@ -197,7 +197,7 @@ Namespace IndependentDismGui
             Return graph
         End Function
 
-        Private Shared Function VerifyStagedCopyGraph(session As UInteger, graph As DismCopyInfGraph, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord), targetInfFolder As String) As String
+        Private Shared Function VerifyStagedCopyGraph(session As UInteger, graph As DismCopyInfGraph, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord), targetInfFolder As String, mount As DismMountRecord, ByRef verifiedFiles As Integer) As String
             Dim previous As New HashSet(Of String)(before.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
             Dim after = LoadDriverPackages(session)
             Dim afterNames As New HashSet(Of String)(after.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
@@ -208,6 +208,10 @@ Namespace IndependentDismGui
                 Dim node = graph.Nodes(i)
                 Dim match = FindExactCopyNode(session, node, architecture, after, targetInfFolder)
                 If match Is Nothing OrElse Not confirmed.Add(match.PublishedName) Then Throw New IOException("CopyINF package was not confirmed in mounted inventory: " & node.RelativeInf)
+                ' Once DISM has attempted a write, finish verification even
+                ' if the user requests cancellation between packages.
+                Dim members = VerifyStorePackage(mount, node.Details, node.PackageAudit, node.Dependencies, node.InfSha256, CancellationToken.None)
+                verifiedFiles += members.Count
                 If i = 0 Then
                     If previous.Contains(match.PublishedName) Then Throw New IOException("Primary CopyINF package was not newly published.")
                     primary = match.PublishedName
@@ -272,6 +276,7 @@ Namespace IndependentDismGui
                                                  Dim source = ResolveStagePath(scan, item, current)
                                                  Dim installed = LoadDriverPackages(session)
                                                  Dim published As String = ""
+                                                 Dim verifiedFiles As Integer = 0
                                                  Using lease = OpenReviewedPackage(item, source, cancellation), guard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
                                                      Dim actual = ValidateStageCandidate(session, scan, item, source, guard, installed, cancellation, targetInfFolder)
                                                      If item.CopyInfGraph IsNot Nothing Then
@@ -293,7 +298,7 @@ Namespace IndependentDismGui
                                                                  Dim hr = DismAddDriver(session, projection.InfPath, 0)
                                                                  Check(hr, "DismAddDriver (CopyINF)")
                                                                  If hr <> 0 Then Throw New IOException("Unexpected DISM result for CopyINF graph. Inspect the mounted image.")
-                                                                 published = VerifyStagedCopyGraph(session, graph, scan.Architecture, installed, targetInfFolder)
+                                                                 published = VerifyStagedCopyGraph(session, graph, scan.Architecture, installed, targetInfFolder, current, verifiedFiles)
                                                                  MatchMount(LoadMountRecords(), current)
                                                                  lease.CheckFileSet(CancellationToken.None)
                                                                  projection.CheckFileSet(CancellationToken.None)
@@ -315,13 +320,14 @@ Namespace IndependentDismGui
                                                          Check(hr, "DismAddDriver")
                                                          If hr <> 0 Then Throw New IOException("Unexpected DISM result 0x" & hr.ToString("X8", CultureInfo.InvariantCulture) & ". Inspect the mounted image.")
                                                          published = VerifyStagedDriver(session, actual, scan.Architecture, installed, targetInfFolder, item.Fingerprint)
+                                                         verifiedFiles = VerifyStorePackage(current, actual, item.PackageAudit, item.DependencyAudit, item.Fingerprint, CancellationToken.None).Count
                                                          MatchMount(LoadMountRecords(), current)
                                                          lease.CheckFileSet(CancellationToken.None)
                                                          If isolated IsNot Nothing Then isolated.CheckFileSet(CancellationToken.None)
                                                      End Using
                                                      End If
                                                  End Using
-                                                 rows.Add(New DismDriverStageRow(item.InfPath, published, "Staged", If(item.CopyInfGraph Is Nothing, "New package confirmed in mounted inventory; not committed.", "CopyINF graph confirmed: " & item.CopyInfGraph.Nodes.Count & " packages; not committed.")))
+                                                 rows.Add(New DismDriverStageRow(item.InfPath, published, "Staged", If(item.CopyInfGraph Is Nothing, "New package confirmed in mounted inventory. ", "CopyINF graph confirmed: " & item.CopyInfGraph.Nodes.Count & " packages. ") & "DriverStore verified: " & verifiedFiles.ToString(CultureInfo.InvariantCulture) & " INF/CAT/payload files; not committed."))
                                              Catch ex As OperationCanceledException When Not attempted
                                                  Exit For
                                              Catch ex As Exception

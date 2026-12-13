@@ -222,7 +222,8 @@ Namespace NativeSmoke
                     For Each row In result.Rows
                         Log(report, row.State & " | " & row.InfPath & " | " & row.PublishedName & " | " & row.Detail)
                     Next
-                    Require(result.Rows.Count = selected.Count AndAlso result.Rows.All(Function(row) row.State = "Staged") AndAlso String.IsNullOrEmpty(result.SessionWarning), "Driver integration not independently verified. No commit.")
+                    Require(result.Rows.Count = selected.Count AndAlso result.Rows.All(Function(row) row.State = "Staged" AndAlso row.Detail.Contains("DriverStore verified:", StringComparison.Ordinal)) AndAlso String.IsNullOrEmpty(result.SessionWarning), "Driver integration and pre-commit payload verification not established. No commit.")
+                    Log(report, "PASS: pre-commit DriverStore verification for every selected package and CopyINF graph.")
                     DismNativeInventory.ChangeMount(rw, DismMountAction.SaveAndUnmount)
                     Require(OwnedMount(copy, mount, CUInt(index)) Is Nothing, "Test commit did not unmount.")
                     Log(report, "Only the test copy was committed.")

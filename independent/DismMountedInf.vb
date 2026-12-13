@@ -105,8 +105,8 @@ Namespace IndependentDismGui
             End Using
         End Function
 
-        ' Used by the real-image acceptance test, not as a substitute for
-        ' the ordinary preflight CAT audit or hardware-installation test.
+        ' Shared by staging and the independent post-commit acceptance test.
+        ' It does not replace preflight CAT trust or hardware installation.
         Friend Shared Function SafeStoreRelativePath(relative As String) As String
             If String.IsNullOrWhiteSpace(relative) OrElse relative.Length > 512 OrElse Path.IsPathRooted(relative) OrElse relative.Contains(":"c) Then Throw New IOException("Invalid DriverStore member path.")
             Dim parts = relative.Replace("/"c, "\"c).Split("\"c)
@@ -116,6 +116,19 @@ Namespace IndependentDismGui
 
         Friend Shared Function FingerprintMountedStorePackage(expected As DismMountRecord, details As DismInfDetails, audit As DismPackageAuditResult, dependencies As DismInfDependencyResult, infSha As String, cancellation As CancellationToken) As IReadOnlyDictionary(Of String, String)
             RequireAdministrator()
+            Return WithLifecycle(Function()
+                                     Dim current = MatchMount(LoadMountRecords(), expected)
+                                     If current.Status <> 0 OrElse current.Mode <> 1 Then Throw New IOException("DriverStore persistence audit requires a healthy read-only mount.")
+                                     Dim result = VerifyStorePackage(current, details, audit, dependencies, infSha, cancellation)
+                                     MatchMount(LoadMountRecords(), current)
+                                     Return result
+                                 End Function)
+        End Function
+
+        ' Caller owns LifecycleGate and any active DISM session. Never
+        ' initialize/shutdown DISM recursively while staging a package.
+        Private Shared Function VerifyStorePackage(current As DismMountRecord, details As DismInfDetails, audit As DismPackageAuditResult, dependencies As DismInfDependencyResult, infSha As String, cancellation As CancellationToken) As IReadOnlyDictionary(Of String, String)
+            If current.Status <> 0 OrElse (current.Mode <> 0 AndAlso current.Mode <> 1) Then Throw New IOException("DriverStore verification requires a healthy registered mount.")
             If details Is Nothing OrElse details.Package Is Nothing OrElse audit Is Nothing OrElse dependencies Is Nothing Then Throw New IOException("Package verification snapshot missing.")
             Dim infName = SafeStoreRelativePath(Path.GetFileName(details.Package.OriginalFile))
             Dim catName = SafeStoreRelativePath(Path.GetFileName(details.Package.Catalog))
@@ -131,51 +144,46 @@ Namespace IndependentDismGui
                 wanted(normalized) = row.Sha256
             Next
             If wanted.Count > 2048 Then Throw New IOException("DriverStore verification file limit exceeded.")
-            Return WithLifecycle(Function()
-                                     Dim current = MatchMount(LoadMountRecords(), expected)
-                                     If current.Status <> 0 OrElse current.Mode <> 1 Then Throw New IOException("DriverStore persistence audit requires a healthy read-only mount.")
-                                     Dim repository = Path.Combine(LocalPath(current.MountPath), "Windows", "System32", "DriverStore", "FileRepository")
-                                     RejectReparseAncestors(New DirectoryInfo(repository))
-                                     Dim matches As New List(Of Dictionary(Of String, String))()
-                                     Dim examined = 0
-                                     For Each candidate In Directory.EnumerateDirectories(repository)
-                                         cancellation.ThrowIfCancellationRequested()
-                                         If Not Path.GetFileName(candidate).StartsWith(infName & "_", StringComparison.OrdinalIgnoreCase) Then Continue For
-                                         examined += 1
-                                         If examined > 128 Then Throw New IOException("DriverStore package identity search limit exceeded.")
-                                         RejectReparseAncestors(New DirectoryInfo(candidate))
-                                         Dim tag As UInteger
-                                         Dim infFile = Path.Combine(candidate, infName)
-                                         Dim catFile = Path.Combine(candidate, catName)
-                                         If Not File.Exists(infFile) OrElse Not File.Exists(catFile) Then Continue For
-                                         Dim actualInf = HashMountedLeaf(infFile, MaxPublishedInfBytes, tag)
-                                         If Not String.Equals(actualInf, infSha, StringComparison.OrdinalIgnoreCase) Then Continue For
-                                         Dim actualCat = HashMountedLeaf(catFile, 536870912L, tag)
-                                         If Not String.Equals(actualCat, audit.CatalogSha256, StringComparison.OrdinalIgnoreCase) Then Continue For
-                                         Dim actual As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase) From {{infName, actualInf}, {catName, actualCat}}
-                                         Dim complete As Boolean = True
-                                         For Each pair In wanted
-                                             cancellation.ThrowIfCancellationRequested()
-                                             If actual.ContainsKey(pair.Key) Then Continue For
-                                             Dim full = Path.GetFullPath(Path.Combine(candidate, pair.Key))
-                                             If Not full.StartsWith(candidate & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("DriverStore member escaped its package.")
-                                             If Not File.Exists(full) Then
-                                                 complete = False
-                                                 Exit For
-                                             End If
-                                             Dim hash = HashMountedLeaf(full, 536870912L, tag)
-                                             If Not String.Equals(hash, pair.Value, StringComparison.OrdinalIgnoreCase) Then
-                                                 complete = False
-                                                 Exit For
-                                             End If
-                                             actual.Add(pair.Key, hash)
-                                         Next
-                                         If complete Then matches.Add(actual)
-                                     Next
-                                     MatchMount(LoadMountRecords(), current)
-                                     If matches.Count <> 1 Then Throw New IOException("Expected one complete persisted DriverStore package for " & infName & "; found " & matches.Count & " matching INF/CAT/declared-payload sets.")
-                                     Return CType(New System.Collections.ObjectModel.ReadOnlyDictionary(Of String, String)(matches(0)), IReadOnlyDictionary(Of String, String))
-                                 End Function)
+            Dim repository = Path.Combine(LocalPath(current.MountPath), "Windows", "System32", "DriverStore", "FileRepository")
+            RejectReparseAncestors(New DirectoryInfo(repository))
+            Dim matches As New List(Of Dictionary(Of String, String))()
+            Dim examined = 0
+            For Each candidate In Directory.EnumerateDirectories(repository)
+                cancellation.ThrowIfCancellationRequested()
+                If Not Path.GetFileName(candidate).StartsWith(infName & "_", StringComparison.OrdinalIgnoreCase) Then Continue For
+                examined += 1
+                If examined > 128 Then Throw New IOException("DriverStore package identity search limit exceeded.")
+                RejectReparseAncestors(New DirectoryInfo(candidate))
+                Dim tag As UInteger
+                Dim infFile = Path.Combine(candidate, infName)
+                Dim catFile = Path.Combine(candidate, catName)
+                If Not File.Exists(infFile) OrElse Not File.Exists(catFile) Then Continue For
+                Dim actualInf = HashMountedLeaf(infFile, MaxPublishedInfBytes, tag)
+                If Not String.Equals(actualInf, infSha, StringComparison.OrdinalIgnoreCase) Then Continue For
+                Dim actualCat = HashMountedLeaf(catFile, 536870912L, tag)
+                If Not String.Equals(actualCat, audit.CatalogSha256, StringComparison.OrdinalIgnoreCase) Then Continue For
+                Dim actual As New Dictionary(Of String, String)(StringComparer.OrdinalIgnoreCase) From {{infName, actualInf}, {catName, actualCat}}
+                Dim complete As Boolean = True
+                For Each pair In wanted
+                    cancellation.ThrowIfCancellationRequested()
+                    If actual.ContainsKey(pair.Key) Then Continue For
+                    Dim full = Path.GetFullPath(Path.Combine(candidate, pair.Key))
+                    If Not full.StartsWith(candidate & Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) Then Throw New IOException("DriverStore member escaped its package.")
+                    If Not File.Exists(full) Then
+                        complete = False
+                        Exit For
+                    End If
+                    Dim hash = HashMountedLeaf(full, 536870912L, tag)
+                    If Not String.Equals(hash, pair.Value, StringComparison.OrdinalIgnoreCase) Then
+                        complete = False
+                        Exit For
+                    End If
+                    actual.Add(pair.Key, hash)
+                Next
+                If complete Then matches.Add(actual)
+            Next
+            If matches.Count <> 1 Then Throw New IOException("Expected one complete verified DriverStore package for " & infName & "; found " & matches.Count & " matching INF/CAT/declared-payload sets.")
+            Return CType(New System.Collections.ObjectModel.ReadOnlyDictionary(Of String, String)(matches(0)), IReadOnlyDictionary(Of String, String))
         End Function
 
         Friend Shared Function FingerprintMountedPublishedInf(expected As DismMountRecord, publishedName As String) As (Sha256 As String, ReparseTag As UInteger)
