@@ -120,6 +120,50 @@ function Export-InstalledPackages {
     if ($report.ExportedPackages -gt 0) { $report.DriverSources += 'Exported real third-party packages from VM Driver Store' }
 }
 
+# pnputil exports each signed package separately. For the known CopyINF pair
+# observed on the x64 runner, reproduce the companion layout without changing
+# any INF, CAT, or payload bytes. No new signing or driver installation.
+function Add-ExportedCopyInfFixture {
+    $primary = @(Get-ChildItem -LiteralPath $driverRoot -Recurse -File -Filter 'muxp.inf')
+    $companion = @(Get-ChildItem -LiteralPath $driverRoot -Recurse -File -Filter 'mux_mp.inf')
+    if ($primary.Count -ne 1 -or $companion.Count -ne 1) {
+        $report.Notes += 'CopyINF muxp/mux_mp fixture not uniquely available from host export.'
+        return
+    }
+    if (-not (Select-String -LiteralPath $primary[0].FullName -Pattern '^\s*CopyINF\s*=.*mux_mp\.inf' -Quiet)) {
+        $report.Notes += 'Exported muxp INF does not declare the expected CopyINF companion.'
+        return
+    }
+    if ($primary[0].DirectoryName -eq $companion[0].DirectoryName) { return }
+    $destination = Join-Path $driverRoot 'copyinf-mux-pair'
+    if (Test-Path -LiteralPath $destination) { throw 'CopyINF fixture destination already exists.' }
+    New-Item -ItemType Directory -Path $destination | Out-Null
+    $complete = $false
+    try {
+        foreach ($folder in @($primary[0].DirectoryName,$companion[0].DirectoryName)) {
+            foreach ($file in @(Get-ChildItem -LiteralPath $folder -Recurse -File)) {
+                if (($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { throw 'Exported CopyINF payload is a reparse point.' }
+                $relative = [IO.Path]::GetRelativePath($folder,$file.FullName)
+                $target = [IO.Path]::GetFullPath((Join-Path $destination $relative))
+                if (-not $target.StartsWith($destination + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'CopyINF fixture path escaped its directory.' }
+                $sourceHash = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash
+                if (Test-Path -LiteralPath $target -PathType Leaf) {
+                    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sourceHash) { throw "Conflicting exported companion file: $relative" }
+                } else {
+                    New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+                    [IO.File]::Copy($file.FullName,$target,$false)
+                    if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -ne $sourceHash) { throw "CopyINF fixture fingerprint mismatch: $relative" }
+                }
+            }
+        }
+        $complete = $true
+        $report.DriverSources += 'Byte-identical exported muxp/mux_mp CopyINF companion fixture'
+        Write-Host 'Prepared genuine exported CopyINF companion fixture; production CAT audits still required.'
+    } finally {
+        if (-not $complete) { Remove-Item -LiteralPath $destination -Recurse -Force }
+    }
+}
+
 function Add-VirtioFixtures {
     # Public upstream Windows 10+ attestation-signed packages. Never install
     # a certificate, MSI, EXE, driver or test-signing setting into the host.
@@ -200,6 +244,7 @@ try {
     dotnet publish tests/independent-native/NativeSmoke.vbproj -c Release -r "win-$arch" --self-contained true -o $out
     if ($LASTEXITCODE -ne 0) { throw 'Independent native test runner build failed.' }
     try { Export-InstalledPackages } catch { $report.Notes += ('Host export: ' + $_.Exception.Message) }
+    try { Add-ExportedCopyInfFixture } catch { $report.Notes += ('CopyINF fixture: ' + $_.Exception.Message) }
     # The public driver fixture supplements Azure-specific installed packages
     # which may already be in a target image or require unavailable dependencies.
     try { Add-VirtioFixtures } catch { $report.Notes += ('Public driver fixture: ' + $_.Exception.Message) }

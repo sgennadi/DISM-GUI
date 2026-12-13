@@ -169,11 +169,8 @@ Namespace IndependentDismGui
                 If candidate.InBox OrElse Not DismDriverComparison.SameOriginal(node.Details.Package, candidate) OrElse Not DismDriverComparison.SameText(node.Details.Package.Version, candidate.Version) Then Continue For
                 Dim detail = ReadInfDetails(session, candidate.PublishedName)
                 If Not DismDriverStagePolicy.SameDetails(node.Details, detail, architecture) Then Continue For
-                Dim name = candidate.PublishedName
-                If Not String.Equals(name, Path.GetFileName(name), StringComparison.OrdinalIgnoreCase) OrElse Not String.Equals(Path.GetExtension(name), ".inf", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Invalid published INF name.")
-                Dim full = Path.Combine(targetInfFolder, name)
-                DismCatalogTrust.RejectLinks(full)
-                If String.Equals(FingerprintInf(full), node.InfSha256, StringComparison.OrdinalIgnoreCase) Then matches.Add(candidate)
+                Dim tag As UInteger
+                If String.Equals(HashPublishedInf(targetInfFolder, candidate.PublishedName, tag), node.InfSha256, StringComparison.OrdinalIgnoreCase) Then matches.Add(candidate)
             Next
             If matches.Count > 1 Then Throw New IOException("Ambiguous installed CopyINF package: " & node.RelativeInf)
             Return If(matches.Count = 1, matches(0), Nothing)
@@ -220,7 +217,7 @@ Namespace IndependentDismGui
             Return primary
         End Function
 
-        Private Shared Function VerifyStagedDriver(session As UInteger, actual As DismInfDetails, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord)) As String
+        Private Shared Function VerifyStagedDriver(session As UInteger, actual As DismInfDetails, architecture As UInteger, before As IReadOnlyList(Of DismDriverRecord), targetInfFolder As String, expectedHash As String) As String
             Dim previous As New HashSet(Of String)(before.Select(Function(item) item.PublishedName), StringComparer.OrdinalIgnoreCase)
             Dim after = LoadDriverPackages(session)
             Dim newPackages = after.Where(Function(item) Not item.InBox AndAlso Not previous.Contains(item.PublishedName)).ToArray()
@@ -231,7 +228,10 @@ Namespace IndependentDismGui
             For Each item In newPackages
                 If Not DismDriverComparison.SameOriginal(item, actual.Package) OrElse Not DismDriverComparison.SameText(item.Version, actual.Package.Version) Then Continue For
                 Dim detail = ReadInfDetails(session, item.PublishedName)
-                If DismDriverStagePolicy.SameDetails(actual, detail, architecture) Then matching.Add(item.PublishedName)
+                If DismDriverStagePolicy.SameDetails(actual, detail, architecture) Then
+                    Dim tag As UInteger
+                    If String.Equals(HashPublishedInf(targetInfFolder, item.PublishedName, tag), expectedHash, StringComparison.OrdinalIgnoreCase) Then matching.Add(item.PublishedName)
+                End If
             Next
             If matching.Count <> 1 Then Throw New IOException("DISM completed but a unique newly published package could not be confirmed. Review mounted driver inventory before committing.")
             Return matching(0)
@@ -314,7 +314,7 @@ Namespace IndependentDismGui
                                                          Dim hr = DismAddDriver(session, stageSource, 0)
                                                          Check(hr, "DismAddDriver")
                                                          If hr <> 0 Then Throw New IOException("Unexpected DISM result 0x" & hr.ToString("X8", CultureInfo.InvariantCulture) & ". Inspect the mounted image.")
-                                                         published = VerifyStagedDriver(session, actual, scan.Architecture, installed)
+                                                         published = VerifyStagedDriver(session, actual, scan.Architecture, installed, targetInfFolder, item.Fingerprint)
                                                          MatchMount(LoadMountRecords(), current)
                                                          lease.CheckFileSet(CancellationToken.None)
                                                          If isolated IsNot Nothing Then isolated.CheckFileSet(CancellationToken.None)

@@ -13,6 +13,14 @@ Namespace NativeSmoke
         End Sub
 
         Public Sub TestFilters()
+            Require(DismNativeInventory.IsPublishedOemInfName("oem42.inf") AndAlso DismNativeInventory.IsPublishedOemInfName("OEM0.INF"), "published OEM INF basename accepted")
+            For Each invalid In New String() {"pci.inf", "..\oem1.inf", "oem1.inf:stream", "oem1.inf.", "oem1.inf" & vbLf, "C:\oem1.inf"}
+                Require(Not DismNativeInventory.IsPublishedOemInfName(invalid), "noncanonical published INF name rejected")
+            Next
+            Require(DismNativeInventory.IsMountedInfTagAllowed(0UI) AndAlso DismNativeInventory.IsMountedInfTagAllowed(&H80000008UI), "ordinary and WIM Mount leaf tags accepted")
+            For Each invalid In New UInteger() {&HA0000003UI, &HA000000CUI, &H80000017UI, &H9000001AUI, &H8000FFFFUI}
+                Require(Not DismNativeInventory.IsMountedInfTagAllowed(invalid), "junction, symlink, WOF, cloud and unknown tags rejected")
+            Next
             Dim vendor As New DismDriverRecord("oem42.inf", "C:\Windows\System32\DriverStore\FileRepository\vendor.inf", "Vendor", "Net", "1.2.3.4", "2026-01-02", False, True, 2, "vendor.cat")
             Dim inbox As New DismDriverRecord("disk.inf", "disk.inf", "Microsoft", "DiskDrive", "10.0.1.0", "2006-06-21", True, True, 2, "disk.cat")
             Require(vendor.Matches(" OEM42 ", False), "driver filter ignores case and surrounding spaces")

@@ -60,16 +60,13 @@ Namespace NativeSmoke
             Return Convert.ToHexString(SHA256.HashData(stream))
         End Function
 
-        Private Sub ConfirmInstalled(records As IReadOnlyList(Of DismDriverRecord), targetInfFolder As String, details As DismInfDetails, expectedHash As String)
+        Private Sub ConfirmInstalled(records As IReadOnlyList(Of DismDriverRecord), mounted As DismMountRecord, details As DismInfDetails, expectedHash As String, report As String)
             Dim matches As New List(Of DismDriverRecord)()
             For Each record In records
                 If record.InBox OrElse Not DismDriverComparison.SameOriginal(details.Package, record) OrElse Not DismDriverComparison.SameText(details.Package.Version, record.Version) OrElse Not DismDriverComparison.SameText(details.Package.DriverDate, record.DriverDate) OrElse Not DismDriverComparison.SameText(details.Package.Provider, record.Provider) OrElse Not DismDriverComparison.SameText(details.Package.ClassName, record.ClassName) Then Continue For
-                Require(String.Equals(record.PublishedName, Path.GetFileName(record.PublishedName), StringComparison.OrdinalIgnoreCase), "Invalid published INF path.")
-                Dim full = Path.Combine(targetInfFolder, record.PublishedName)
-                DismCatalogTrust.RejectLinks(full)
-                Using stream = File.OpenRead(full)
-                    If String.Equals(Digest(stream), expectedHash, StringComparison.OrdinalIgnoreCase) Then matches.Add(record)
-                End Using
+                Dim fingerprint = DismNativeInventory.FingerprintMountedPublishedInf(mounted, record.PublishedName)
+                Log(report, "Persisted INF: " & record.PublishedName & " | tag=0x" & fingerprint.ReparseTag.ToString("X8", CultureInfo.InvariantCulture) & " | SHA256=" & fingerprint.Sha256)
+                If String.Equals(fingerprint.Sha256, expectedHash, StringComparison.OrdinalIgnoreCase) Then matches.Add(record)
             Next
             Require(matches.Count = 1, "Committed WIM did not contain one matching INF: " & details.Package.OriginalFile)
         End Sub
@@ -228,13 +225,12 @@ Namespace NativeSmoke
                     Dim ro = OwnedMount(copy, mount, CUInt(index))
                     Require(ro IsNot Nothing AndAlso ro.Mode = 1 AndAlso ro.Status = 0, "Read-only verification mount failed.")
                     Dim records = DismNativeInventory.ReadMountedDrivers(ro)
-                    Dim targetFolder = Path.Combine(mount, "Windows", "INF")
                     For Each candidate In selected
                         If candidate.CopyInfGraph Is Nothing Then
-                            ConfirmInstalled(records, targetFolder, candidate.Details, candidate.Fingerprint)
+                            ConfirmInstalled(records, ro, candidate.Details, candidate.Fingerprint, report)
                         Else
                             For Each node In candidate.CopyInfGraph.Nodes
-                                ConfirmInstalled(records, targetFolder, node.Details, node.InfSha256)
+                                ConfirmInstalled(records, ro, node.Details, node.InfSha256, report)
                                 Log(report, "Persisted CopyINF: " & node.RelativeInf)
                             Next
                         End If

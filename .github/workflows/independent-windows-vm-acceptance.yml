@@ -10,6 +10,7 @@ on:
       - 'independent/DismInfScan.vb'
       - 'independent/DismMountLifecycle.vb'
       - 'independent/DismDriverAdd.vb'
+      - 'independent/DismMountedInf.vb'
       - 'independent/DismInfDependencyAudit.vb'
       - 'independent/DismCopyInfGraph.vb'
       - 'independent/DismCatalogTrust.vb'
