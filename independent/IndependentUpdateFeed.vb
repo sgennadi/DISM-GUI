@@ -95,7 +95,7 @@ Namespace IndependentDismGui
         ' Download only after signed metadata is approved. Preserve a private
         ' incomplete download on failure; it cannot be used by the launcher.
         ' No directory is reused or recursively removed based on a feed name.
-        Friend Shared Function Download(client As HttpClient, baseUri As Uri, manifest As IndependentUpdateManifest, protectedRoot As String, cancellation As CancellationToken) As String
+        Friend Shared Function Download(client As HttpClient, baseUri As Uri, manifest As IndependentUpdateManifest, protectedRoot As String, cancellation As CancellationToken, Optional progress As Action(Of Integer) = Nothing) As String
             If manifest Is Nothing Then Throw New ArgumentNullException(NameOf(manifest))
             cancellation.ThrowIfCancellationRequested()
             IndependentUpdateAccess.RequireDirectory(protectedRoot, True)
@@ -113,12 +113,17 @@ Namespace IndependentDismGui
                         Dim buffer = System.Buffers.ArrayPool(Of Byte).Shared.Rent(1048576)
                         Try
                             Dim remaining = manifest.ArchiveLength
+                            Dim lastPercent As Integer = 0
+                            If progress IsNot Nothing Then progress(0)
                             While remaining > 0
                                 deadline.Token.ThrowIfCancellationRequested()
                                 Dim count = input.ReadAsync(buffer.AsMemory(0, CInt(Math.Min(remaining, 1048576L))), deadline.Token).AsTask().GetAwaiter().GetResult()
                                 If count = 0 Then Throw New SecurityException("Downloaded archive is truncated.")
                                 output.Write(buffer, 0, count)
                                 remaining -= count
+                                Dim percent = CInt(((manifest.ArchiveLength - remaining) * 100L) \ manifest.ArchiveLength)
+                                If progress IsNot Nothing AndAlso percent <> lastPercent Then progress(percent)
+                                lastPercent = percent
                             End While
                             If input.ReadAsync(buffer.AsMemory(0, 1), deadline.Token).AsTask().GetAwaiter().GetResult() <> 0 Then Throw New SecurityException("Downloaded archive exceeds signed length.")
                             output.Flush(True)

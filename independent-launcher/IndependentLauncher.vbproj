@@ -10,6 +10,7 @@
     <AssemblyName>DISM GUI Launcher</AssemblyName>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <IndependentInitialRelease Condition="'$(IndependentInitialRelease)' == ''">unconfigured</IndependentInitialRelease>
+    <IndependentAutoUpdate Condition="'$(IndependentAutoUpdate)' == ''">false</IndependentAutoUpdate>
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../independent/IndependentUpdateAccess.vb" Link="IndependentUpdateAccess.vb" />
@@ -25,10 +26,13 @@
     <Compile Include="../independent/IndependentUpdateFeed.vb" Link="IndependentUpdateFeed.vb" />
     <AssemblyMetadata Include="IndependentFeedBase" Value="$(IndependentFeedBase)" Condition="'$(IndependentFeedBase)' != ''" />
     <AssemblyMetadata Include="IndependentInitialRelease" Value="$(IndependentInitialRelease)" />
+    <AssemblyMetadata Include="IndependentAutoUpdate" Value="$(IndependentAutoUpdate)" />
     <EmbeddedResource Include="$(IndependentPublisherKeyFile)" LogicalName="Independent.Publisher.spki" Condition="'$(IndependentPublisherKeyFile)' != ''" />
   </ItemGroup>
   <Target Name="ValidatePublisherConfiguration" BeforeTargets="PrepareForBuild">
     <Error Condition="'$(IndependentPublisherKeyFile)' != '' and !Exists('$(IndependentPublisherKeyFile)')" Text="Pinned publisher public key file is missing." />
     <Error Condition="'$(IndependentPublisherKeyFile)' != '' and '$(IndependentInitialRelease)' == 'unconfigured'" Text="A pinned initial release version is required with the publisher key." />
+    <Error Condition="'$(IndependentAutoUpdate)' != 'true' and '$(IndependentAutoUpdate)' != 'false'" Text="IndependentAutoUpdate must be true or false." />
+    <Error Condition="'$(IndependentAutoUpdate)' == 'true' and ('$(IndependentPublisherKeyFile)' == '' or '$(IndependentFeedBase)' == '')" Text="Automatic updates require a pinned publisher key and HTTPS feed base." />
   </Target>
 </Project>

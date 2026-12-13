@@ -120,33 +120,38 @@ try {
     Invoke-Launcher $exe @('--update-online') $false 'Online update feed is not configured'
     Invoke-Launcher $exe @('--update',$update) $false 'Replay, downgrade or same-version release rejected'
     Invoke-Launcher $exe @('--launch','arbitrary.exe') $false 'Unexpected launcher arguments'
-    # Real long-running window through the separate launcher executable.
-    $parent = [Diagnostics.Process]::new()
-    $parent.StartInfo = New-LaunchInfo $exe @('--launch')
-    $started = $false
-    $child = $null
-    try {
-        if (-not $parent.Start()) { throw 'Standalone GUI launcher did not start.' }
-        $started = $true
-        $ready = $parent.StandardOutput.ReadLineAsync()
-        if (-not $ready.Wait(150000) -or $ready.Result -cnotmatch '^SESSION\|([0-9]+)\|([0-9]+)$') { throw 'Standalone GUI session did not become ready.' }
-        $childId = [int]$Matches[1]
-        $expectedExe = Join-Path $launcherDir "state/versions/$($env:TARGET_ARCH)/1.2.3/DISM GUI Independent.exe"
-        $actual = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$childId"
-        if ($null -eq $actual -or $actual.ParentProcessId -ne $parent.Id -or $actual.ExecutablePath -ine $expectedExe) {
-            # Compare normalized paths because Join-Path may preserve slashes.
-            if ($null -eq $actual -or $actual.ParentProcessId -ne $parent.Id -or $actual.ExecutablePath -ine [IO.Path]::GetFullPath($expectedExe)) { throw 'Unexpected launched child identity.' }
+    # Test both normal launch and automatic-update fallback without a feed.
+    foreach ($mode in @('--launch','--launch-auto')) {
+        $parent = [Diagnostics.Process]::new()
+        $parent.StartInfo = New-LaunchInfo $exe @($mode)
+        $started = $false
+        $child = $null
+        try {
+            if (-not $parent.Start()) { throw 'Standalone GUI launcher did not start.' }
+            $started = $true
+            $stderr = $parent.StandardError.ReadToEndAsync()
+            $ready = $parent.StandardOutput.ReadLineAsync()
+            if (-not $ready.Wait(150000) -or $ready.Result -cnotmatch '^SESSION\|([0-9]+)\|([0-9]+)$') { throw 'Standalone GUI session did not become ready.' }
+            $childId = [int]$Matches[1]
+            $expectedExe = Join-Path $launcherDir "state/versions/$($env:TARGET_ARCH)/1.2.3/DISM GUI Independent.exe"
+            $actual = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$childId"
+            if ($null -eq $actual -or $actual.ParentProcessId -ne $parent.Id -or $actual.ExecutablePath -ine $expectedExe) {
+                # Compare normalized paths because Join-Path may preserve slashes.
+                if ($null -eq $actual -or $actual.ParentProcessId -ne $parent.Id -or $actual.ExecutablePath -ine [IO.Path]::GetFullPath($expectedExe)) { throw 'Unexpected launched child identity.' }
+            }
+            $child = [Diagnostics.Process]::GetProcessById($childId)
+            Invoke-Launcher $exe @('--status') $false 'Launcher blocked:'
+            $child.Refresh()
+            if (-not $child.CloseMainWindow() -or -not $child.WaitForExit(15000)) { throw 'Standalone GUI did not close gracefully.' }
+            if (-not $parent.WaitForExit(15000) -or $parent.ExitCode -ne 0) { throw 'Standalone launcher did not finish cleanly.' }
+            if (-not $stderr.Wait(10000)) { throw 'Standalone launcher error stream timeout.' }
+            if ($mode -ceq '--launch-auto' -and $stderr.Result -notmatch 'Automatic update skipped: Online update feed is not configured') { throw 'Automatic startup did not report its unavailable feed.' }
+            Write-Host "PASS: standalone authenticated GUI $mode ran with exclusive journal and graceful exit"
+        } finally {
+            if ($started -and -not $parent.HasExited) { $parent.Kill($true); $parent.WaitForExit() }
+            if ($null -ne $child) { $child.Dispose() }
+            $parent.Dispose()
         }
-        $child = [Diagnostics.Process]::GetProcessById($childId)
-        Invoke-Launcher $exe @('--status') $false 'Launcher blocked:'
-        $child.Refresh()
-        if (-not $child.CloseMainWindow() -or -not $child.WaitForExit(15000)) { throw 'Standalone GUI did not close gracefully.' }
-        if (-not $parent.WaitForExit(15000) -or $parent.ExitCode -ne 0) { throw 'Standalone launcher did not finish cleanly.' }
-        Write-Host 'PASS: standalone authenticated GUI ran with exclusive journal and graceful exit'
-    } finally {
-        if ($started -and -not $parent.HasExited) { $parent.Kill($true); $parent.WaitForExit() }
-        if ($null -ne $child) { $child.Dispose() }
-        $parent.Dispose()
     }
     Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
 } finally {

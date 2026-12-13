@@ -91,41 +91,52 @@ Namespace IndependentDismLauncher
             Return IndependentUpdateFeed.ValidateBase(metadata.Value)
         End Function
 
-        Private Sub RunOnline(root As String, architecture As String, key As Byte(), feed As Uri, installUpdate As Boolean)
+        Private Function AutoUpdateEnabled() As Boolean
+            Dim metadata = Assembly.GetExecutingAssembly().GetCustomAttributes(Of AssemblyMetadataAttribute)().SingleOrDefault(Function(item) item.Key = "IndependentAutoUpdate")
+            If metadata Is Nothing OrElse metadata.Value = "false" Then Return False
+            If metadata.Value <> "true" Then Throw New SecurityException("Invalid automatic update build configuration.")
+            Return True
+        End Function
+
+        Private Sub Report(progress As IProgress(Of UpdateProgress), caption As String, Optional percent As Integer = -1)
+            If progress IsNot Nothing Then progress.Report(New UpdateProgress(caption, percent))
+        End Sub
+
+        Private Function RunOnline(root As String, architecture As String, key As Byte(), feed As Uri, installUpdate As Boolean, cancellation As CancellationToken, Optional progress As IProgress(Of UpdateProgress) = Nothing) As String
             If feed Is Nothing Then Throw New SecurityException("Online update feed is not configured in this launcher build.")
+            Report(progress, "Authenticating installed release...")
             Dim current As Version
             Dim highWater As Version
-            Using confirmed = IndependentConfirmedRelease.Open(root, key, CancellationToken.None)
+            Using confirmed = IndependentConfirmedRelease.Open(root, key, cancellation)
                 If confirmed.Architecture <> architecture Then Throw New SecurityException("Installed release architecture mismatch.")
                 current = confirmed.ReleaseVersion
                 highWater = confirmed.HighWater
             End Using
             Using client = IndependentUpdateFeed.CreateClient()
-                Dim approved = IndependentUpdateFeed.Check(client, feed, architecture, current, highWater, key, CancellationToken.None)
-                If approved Is Nothing Then
-                    WriteLine(Console.OpenStandardOutput(), "CURRENT|" & current.ToString(3))
-                    Return
-                End If
-                If Not installUpdate Then
-                    WriteLine(Console.OpenStandardOutput(), "AVAILABLE|" & approved.ReleaseVersion.ToString(3))
-                    Return
-                End If
-                Dim archive = IndependentUpdateFeed.Download(client, feed, approved, root, CancellationToken.None)
+                Report(progress, "Checking signed update metadata...")
+                Dim approved = IndependentUpdateFeed.Check(client, feed, architecture, current, highWater, key, cancellation)
+                If approved Is Nothing Then Return "CURRENT|" & current.ToString(3)
+                If Not installUpdate Then Return "AVAILABLE|" & approved.ReleaseVersion.ToString(3)
+                Dim downloadCaption = "Downloading " & approved.ReleaseVersion.ToString(3) & "..."
+                Report(progress, downloadCaption, 0)
+                Dim archive = IndependentUpdateFeed.Download(client, feed, approved, root, cancellation, Sub(percent) Report(progress, downloadCaption, percent))
+                Report(progress, "Verifying archive and preparing signed release...")
                 ' Prepare rechecks the journal, pinned publisher, old slot
                 ' and actual archive. A concurrent activation fails closed.
-                Using trial = IndependentUpdateTrial.Prepare(root, approved, archive, current, key, CancellationToken.None)
-                    Dim dpi = trial.RunStartupHealthAndConfirm(CancellationToken.None)
-                    WriteLine(Console.OpenStandardOutput(), "UPDATED|" & approved.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                Using trial = IndependentUpdateTrial.Prepare(root, approved, archive, current, key, cancellation)
+                    Report(progress, "Testing new release and confirming activation...")
+                    Dim dpi = trial.RunStartupHealthAndConfirm(cancellation)
+                    Return "UPDATED|" & approved.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture)
                 End Using
             End Using
-        End Sub
+        End Function
 
         Private Function Run(args As String()) As Integer
             Dim command = If(args.Length = 0, "--launch", args(0))
             Select Case command
                 Case "--install", "--update"
                     If args.Length <> 2 Then Throw New ArgumentException("Expected exactly one local signed-package directory.")
-                Case "--launch", "--status", "--health", "--check-online", "--update-online"
+                Case "--launch", "--launch-auto", "--status", "--health", "--check-online", "--update-online"
                     If args.Length > 1 Then Throw New ArgumentException("Unexpected launcher arguments.")
                 Case Else
                     Throw New ArgumentException("Unsupported launcher command.")
@@ -135,6 +146,19 @@ Namespace IndependentDismLauncher
             Dim root = LauncherRoot()
             Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
             Dim cancellation = CancellationToken.None
+            If command = "--launch-auto" OrElse (args.Length = 0 AndAlso AutoUpdateEnabled()) Then
+                Dim problem = AutoUpdateWindow.Run(Function(token, progress) RunOnline(root, architecture, key, FeedBase(), True, token, progress))
+                If problem IsNot Nothing Then
+                    ' The automatic path never activates an unverified
+                    ' update. Only the independently authenticated existing
+                    ' version can be opened after an update failure.
+                    Try
+                        WriteLine(Console.OpenStandardError(), "Automatic update skipped: " & problem.Message)
+                    Catch ex As IOException
+                    End Try
+                End If
+                command = "--launch"
+            End If
             Select Case command
                 Case "--install"
                     Dim folder = PackageFolder(args(1))
@@ -145,7 +169,7 @@ Namespace IndependentDismLauncher
                         WriteLine(Console.OpenStandardOutput(), "INSTALLED|" & confirmed.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
                     End Using
                 Case "--check-online", "--update-online"
-                    RunOnline(root, architecture, key, FeedBase(), command = "--update-online")
+                    WriteLine(Console.OpenStandardOutput(), RunOnline(root, architecture, key, FeedBase(), command = "--update-online", cancellation))
                 Case "--update"
                     Dim current As Version
                     Using confirmed = IndependentConfirmedRelease.Open(root, key, cancellation)
@@ -181,6 +205,9 @@ Namespace IndependentDismLauncher
         <STAThread>
         Public Sub Main(args As String())
             Try
+                Application.SetHighDpiMode(HighDpiMode.PerMonitorV2)
+                Application.EnableVisualStyles()
+                Application.SetCompatibleTextRenderingDefault(False)
                 Environment.ExitCode = Run(args)
             Catch ex As Exception
                 Environment.ExitCode = 1
