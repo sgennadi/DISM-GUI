@@ -2,7 +2,7 @@ name: Independent native WIM smoke tests
 on:
   push:
     branches: [feature/independent-net11-reimplementation]
-    paths: ['independent/**', 'independent-launcher/**', 'tests/independent-native/**', '.github/workflows/independent-native-smoke.yml']
+    paths: ['independent/**', 'independent-launcher/**', 'independent-release/**', 'tests/independent-native/**', '.github/workflows/independent-native-smoke.yml']
   workflow_dispatch:
 permissions:
   contents: read

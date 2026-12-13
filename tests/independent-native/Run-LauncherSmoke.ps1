@@ -89,8 +89,22 @@ try {
     $update = Join-Path $work 'update'
     $wrong = Join-Path $work 'wrong-publisher'
     $badHealth = Join-Path $work 'wrong-version'
-    New-SignedPackage $initial $PreviousGui '1.2.2' $publisher
-    New-SignedPackage $update $NewGui '1.2.3' $publisher
+    # The release packager, not the adversarial fixture helper, creates
+    # the two valid packages. The test notice is not a redistribution grant.
+    Import-Module ./independent-release/ReleasePackage.psm1 -Force
+    $fixtureNotices = Join-Path $work 'fixture-notices'
+    New-Item -ItemType Directory -Path $fixtureNotices | Out-Null
+    [IO.File]::WriteAllText((Join-Path $fixtureNotices 'CI-FIXTURE.txt'),'Test-only package. No release or redistribution authorization.')
+    $initialReport = New-IndependentSignedPackage -SourceDirectory $PreviousGui -LicenseDirectory $fixtureNotices -OutputDirectory $initial -Version '1.2.2' -Architecture $env:TARGET_ARCH -SigningKey $publisher
+    $updateReport = New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $update -Version '1.2.3' -Architecture $env:TARGET_ARCH -SigningKey $publisher
+    if ($initialReport.Version -cne '1.2.2' -or $updateReport.Version -cne '1.2.3') { throw 'Signed release packager identity mismatch.' }
+    $wrongVersionOutput = Join-Path $work 'refused-version-package'
+    $blocked = $false
+    try {
+        New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $wrongVersionOutput -Version '1.2.4' -Architecture $env:TARGET_ARCH -SigningKey $publisher | Out-Null
+    } catch { if ($_.Exception.Message -match 'file version does not match') { $blocked = $true } else { throw } }
+    if (-not $blocked -or (Test-Path -LiteralPath $wrongVersionOutput)) { throw 'Packager did not reject an incorrect executable version.' }
+    Write-Host 'PASS: release packager signed real EXE/DLL bytes and rejected wrong version'
     New-SignedPackage $wrong $PreviousGui '1.2.2' $outsider
     New-SignedPackage $badHealth $NewGui '1.2.4' $publisher
     Invoke-Launcher $exe @('--install',$wrong) $false 'Publisher signature verification failed'
