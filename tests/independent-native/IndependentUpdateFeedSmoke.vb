@@ -83,8 +83,23 @@ Namespace NativeSmoke
                     Dim approved = IndependentUpdateFeed.Check(client, baseUri, "x64", oldVersion, oldVersion, key, CancellationToken.None)
                     Require(approved IsNot Nothing AndAlso approved.ReleaseVersion.Equals(newVersion), "signed HTTPS feed advertises newer release")
                     Require(fixture.Requests.Count = 2 AndAlso fixture.Requests(0) = "https://updates.example.com/stable/x64/release.json" AndAlso fixture.Requests(1) = "https://updates.example.com/stable/x64/release.sig", "metadata requests pinned to exact architecture paths")
-                    Dim archive = IndependentUpdateFeed.Download(client, baseUri, approved, root, CancellationToken.None)
-                    Require(File.ReadAllBytes(archive).SequenceEqual(payload) AndAlso fixture.Requests.Count = 3 AndAlso fixture.Requests(2) = "https://updates.example.com/stable/x64/" & approved.AssetName, "downloaded exact signed archive from pinned path")
+                    Dim cache = Path.Combine(root, "downloads")
+                    IndependentUpdateAccess.CreatePrivateRoot(cache)
+                    Dim stale = Path.Combine(cache, "lease-" & Guid.NewGuid().ToString("N"))
+                    IndependentUpdateAccess.CreatePrivateRoot(stale)
+                    File.WriteAllBytes(Path.Combine(stale, approved.AssetName), payload)
+                    Dim legacy = Path.Combine(cache, "download-" & Guid.NewGuid().ToString("N"))
+                    IndependentUpdateAccess.CreatePrivateRoot(legacy)
+                    Dim owned As String = Nothing
+                    Using download = IndependentUpdateFeed.Download(client, baseUri, approved, root, CancellationToken.None)
+                        Dim archive = download.ArchivePath
+                        owned = Path.GetDirectoryName(archive)
+                        Require(File.ReadAllBytes(archive).SequenceEqual(payload) AndAlso fixture.Requests.Count = 3 AndAlso fixture.Requests(2) = "https://updates.example.com/stable/x64/" & approved.AssetName, "downloaded exact signed archive from pinned path")
+                        Require(Not Directory.Exists(stale) AndAlso Directory.Exists(legacy), "abandoned lease cleaned without deleting legacy directory")
+                        Reject(Sub() IndependentUpdateFeed.Download(client, baseUri, approved, root, CancellationToken.None), "competing download blocked by active lease")
+                        Require(File.Exists(archive) AndAlso fixture.Requests.Count = 3, "active archive preserved during contention")
+                    End Using
+                    Require(Not Directory.Exists(owned), "completed lease removed")
                     Require(IndependentUpdateFeed.Check(client, baseUri, "x64", newVersion, newVersion, key, CancellationToken.None) Is Nothing, "current signed feed version is a no-op")
                     Dim requestCount = fixture.Requests.Count
                     Reject(Sub() IndependentUpdateFeed.Check(client, baseUri, "x64", oldVersion, newVersion, key, CancellationToken.None), "failed version replay rejected by feed before download")
@@ -106,6 +121,20 @@ Namespace NativeSmoke
                     Using bad As New HttpClient(New FixtureHandler(manifest, signature, New Byte() {1}))
                         Reject(Sub() IndependentUpdateFeed.Download(bad, baseUri, approved, root, CancellationToken.None), "short download rejected")
                     End Using
+                    Require(Not Directory.EnumerateDirectories(cache, "lease-*").Any(), "failed download cache removed")
+                    Dim unknown = Path.Combine(cache, "lease-" & Guid.NewGuid().ToString("N"))
+                    IndependentUpdateAccess.CreatePrivateRoot(unknown)
+                    Dim marker = Path.Combine(unknown, "do-not-delete.txt")
+                    File.WriteAllText(marker, "unknown")
+                    Reject(Sub() IndependentUpdateFeed.Download(client, baseUri, approved, root, CancellationToken.None), "unknown cache content rejected")
+                    Require(File.Exists(marker), "unknown cache content not deleted")
+                    File.Delete(marker)
+                    Directory.Delete(unknown, False)
+                    For i As Integer = 1 To 8
+                        IndependentUpdateAccess.CreatePrivateRoot(Path.Combine(cache, "download-" & Guid.NewGuid().ToString("N")))
+                    Next
+                    Reject(Sub() IndependentUpdateFeed.Download(client, baseUri, approved, root, CancellationToken.None), "legacy cache count capped")
+                    Require(Directory.EnumerateDirectories(cache, "download-*").Count() = 9, "legacy cache preserved")
                     Dim invalidSignature = CType(signature.Clone(), Byte())
                     invalidSignature(0) = CByte(invalidSignature(0) Xor 1)
                     Using bad As New HttpClient(New FixtureHandler(manifest, invalidSignature, payload))

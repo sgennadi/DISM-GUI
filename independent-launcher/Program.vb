@@ -169,14 +169,14 @@ Namespace IndependentDismLauncher
                 If Not installUpdate Then Return "AVAILABLE|" & approved.ReleaseVersion.ToString(3)
                 Dim downloadCaption = "Downloading " & approved.ReleaseVersion.ToString(3) & "..."
                 Report(progress, downloadCaption, 0)
-                Dim archive = IndependentUpdateFeed.Download(client, feed, approved, root, cancellation, Sub(percent) Report(progress, downloadCaption, percent))
-                Report(progress, "Verifying archive and preparing signed release...")
-                ' Prepare rechecks the journal, pinned publisher, old slot
-                ' and actual archive. A concurrent activation fails closed.
-                Using trial = IndependentUpdateTrial.Prepare(root, approved, archive, current, key, cancellation)
-                    Report(progress, "Testing new release and confirming activation...")
-                    Dim dpi = trial.RunStartupHealthAndConfirm(cancellation)
-                    Return "UPDATED|" & approved.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture)
+                Using download = IndependentUpdateFeed.Download(client, feed, approved, root, cancellation, Sub(percent) Report(progress, downloadCaption, percent))
+                    Report(progress, "Verifying archive and preparing signed release...")
+                    ' Keep the cache lease through trial disposal and rollback.
+                    Using trial = IndependentUpdateTrial.Prepare(root, approved, download.ArchivePath, current, key, cancellation)
+                        Report(progress, "Testing new release and confirming activation...")
+                        Dim dpi = trial.RunStartupHealthAndConfirm(cancellation)
+                        Return "UPDATED|" & approved.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture)
+                    End Using
                 End Using
             End Using
         End Function
