@@ -35,7 +35,42 @@ Namespace NativeSmoke
             Dim root = Path.Combine(Path.GetTempPath(), "update-journal-" & Guid.NewGuid().ToString("N"))
             IndependentUpdateAccess.CreatePrivateRoot(root)
             Try
+                Dim contested = Path.Combine(root, "contested")
+                Dim wins As Integer = 0
+                Dim losses As Integer = 0
+                Using gate As New System.Threading.ManualResetEventSlim(False)
+                    Dim create As Action = Sub()
+                                               gate.Wait()
+                                               Try
+                                                   IndependentUpdateAccess.CreatePrivateRoot(contested)
+                                                   System.Threading.Interlocked.Increment(wins)
+                                               Catch ex As SecurityException
+                                                   System.Threading.Interlocked.Increment(losses)
+                                               End Try
+                                           End Sub
+                    Dim one = System.Threading.Tasks.Task.Run(create)
+                    Dim two = System.Threading.Tasks.Task.Run(create)
+                    gate.Set()
+                    System.Threading.Tasks.Task.WaitAll(one, two)
+                End Using
+                Require(wins = 1 AndAlso losses = 1, "atomic protected directory creation has exactly one winner")
+                IndependentUpdateAccess.RequireDirectory(contested, True)
                 Dim outsider As New SecurityIdentifier(WellKnownSidType.WorldSid, Nothing)
+                Dim child = Path.Combine(root, "parent-guard")
+                IndependentUpdateAccess.CreatePrivateRoot(child)
+                Dim childInfo As New DirectoryInfo(child)
+                Dim childAcl = FileSystemAclExtensions.GetAccessControl(childInfo)
+                Dim unsafeRule As New FileSystemAccessRule(outsider, FileSystemRights.DeleteSubdirectoriesAndFiles, AccessControlType.Allow)
+                childAcl.AddAccessRule(unsafeRule)
+                FileSystemAclExtensions.SetAccessControl(childInfo, childAcl)
+                Try
+                    Reject(Sub() IndependentUpdateAccess.RequireTrustedAncestors(child), "ancestor replacement grant rejected")
+                Finally
+                    Dim restored = FileSystemAclExtensions.GetAccessControl(childInfo)
+                    restored.RemoveAccessRuleSpecific(unsafeRule)
+                    FileSystemAclExtensions.SetAccessControl(childInfo, restored)
+                End Try
+                IndependentUpdateAccess.RequireDirectory(child, True)
                 Dim relaxed = FileSystemAclExtensions.GetAccessControl(New DirectoryInfo(root))
                 Dim outsiderRule As New FileSystemAccessRule(outsider, FileSystemRights.ReadAndExecute, AccessControlType.Allow)
                 relaxed.AddAccessRule(outsiderRule)

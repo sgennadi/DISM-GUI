@@ -45,7 +45,7 @@ Namespace NativeSmoke
                 Using publisher = RSA.Create(3072)
                     Dim pinnedKey = publisher.ExportSubjectPublicKeyInfo()
                     Dim baseline = MakeRelease(workspace, publisher, "1.0.0", architecture)
-                    IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, pinnedKey, CancellationToken.None)
+                    IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, pinnedKey, CancellationToken.None, structuralFixtureOnly:=True)
                     Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe))) = executableHash, "initial release installed from authenticated archive")
                     Dim first = MakeRelease(workspace, publisher, "1.1.0", architecture)
                     Dim failedSlot As String

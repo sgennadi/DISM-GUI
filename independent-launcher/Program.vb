@@ -46,12 +46,62 @@ Namespace IndependentDismLauncher
             Return parsed
         End Function
 
+        Private Function UserInstallDirectory(architecture As String) As String
+            If architecture <> "x86" AndAlso architecture <> "x64" AndAlso architecture <> "arm64" Then Throw New SecurityException("Unsupported installer architecture.")
+            Dim parent = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData, Environment.SpecialFolderOption.DoNotVerify)
+            If String.IsNullOrWhiteSpace(parent) OrElse Not Path.IsPathFullyQualified(parent) Then Throw New SecurityException("Local application-data folder is unavailable.")
+            Return Path.Combine(Path.GetFullPath(parent), "DISM GUI Independent-" & architecture)
+        End Function
+
+        ' The initially obtained launcher is the trust anchor. Copy only
+        ' this running, already trusted distribution EXE into a new private
+        ' per-identity folder. It is not a machine-wide privileged installer.
+        Private Function SetupUserInstallation(folder As String, approved As IndependentUpdateManifest, key As Byte(), architecture As String, initial As Version, cancellation As CancellationToken) As Integer
+            Dim target = UserInstallDirectory(architecture)
+            Dim parent = Path.GetDirectoryName(target)
+            IndependentUpdateAccess.RequireTrustedAncestors(parent)
+            If File.Exists(target) OrElse Directory.Exists(target) Then Throw New SecurityException("User installation already exists; refusing to overwrite history.")
+            Dim archive = Path.Combine(folder, approved.AssetName)
+            If (File.GetAttributes(archive) And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Initial archive is a reparse point.")
+            Dim source = Environment.ProcessPath
+            If String.IsNullOrWhiteSpace(source) OrElse Not Path.IsPathFullyQualified(source) Then Throw New SecurityException("Running launcher path is unavailable.")
+            IndependentUpdatePayloadLease.CheckDirectory(New FileInfo(source).Directory)
+            If (File.GetAttributes(source) And FileAttributes.ReparsePoint) <> 0 Then Throw New SecurityException("Launcher distribution is a reparse point.")
+            Using packageInput As New FileStream(archive, FileMode.Open, FileAccess.Read, FileShare.Read),
+                  launcherInput As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
+                approved.VerifyArchive(packageInput, cancellation)
+                If launcherInput.Length < 1 OrElse launcherInput.Length > IndependentUpdateManifest.MaxArchiveBytes Then Throw New SecurityException("Launcher distribution length outside limits.")
+                IndependentUpdatePe.RequireNative(launcherInput, architecture, False, "Launcher distribution")
+                Dim expectedHash = SHA256.HashData(launcherInput)
+                launcherInput.Position = 0
+                cancellation.ThrowIfCancellationRequested()
+                IndependentUpdateAccess.CreatePrivateRoot(target)
+                IndependentUpdateAccess.RequireTrustedAncestors(parent)
+                Dim destination = Path.Combine(target, "DISM GUI Launcher.exe")
+                Using output As New FileStream(destination, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None)
+                    launcherInput.CopyTo(output)
+                    output.Flush(True)
+                    output.Position = 0
+                    If Not CryptographicOperations.FixedTimeEquals(SHA256.HashData(output), expectedHash) Then Throw New SecurityException("Copied launcher bytes do not match the running distribution.")
+                End Using
+                IndependentUpdateAccess.RequireFile(destination)
+                Dim dpi = IndependentUpdateBootstrap.ProvisionNew(Path.Combine(target, "state"), approved, archive, initial, architecture, key, cancellation)
+                IndependentUpdateAccess.RequireTrustedAncestors(parent)
+                Using copied As New FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read)
+                    If Not CryptographicOperations.FixedTimeEquals(SHA256.HashData(copied), expectedHash) Then Throw New SecurityException("Installed launcher bytes changed.")
+                End Using
+                Return dpi
+            End Using
+        End Function
+
         Private Function LauncherRoot() As String
             Dim base = Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory))
             ' A separate trusted installer must provision this protected
             ' launcher directory and protect its parent chain. Never create
             ' or elevate a launcher from a caller-selected folder.
             IndependentUpdateAccess.RequireDirectory(base, True)
+            Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
+            If String.Equals(base, UserInstallDirectory(architecture), StringComparison.OrdinalIgnoreCase) Then IndependentUpdateAccess.RequireTrustedAncestors(Path.GetDirectoryName(base))
             Dim executable = Environment.ProcessPath
             If String.IsNullOrEmpty(executable) OrElse Not String.Equals(Path.GetDirectoryName(executable), base, StringComparison.OrdinalIgnoreCase) Then Throw New SecurityException("Unexpected launcher executable location.")
             IndependentUpdateAccess.RequireFile(executable)
@@ -134,7 +184,7 @@ Namespace IndependentDismLauncher
         Private Function Run(args As String()) As Integer
             Dim command = If(args.Length = 0, "--launch", args(0))
             Select Case command
-                Case "--install", "--update"
+                Case "--setup", "--install", "--update"
                     If args.Length <> 2 Then Throw New ArgumentException("Expected exactly one local signed-package directory.")
                 Case "--launch", "--launch-auto", "--status", "--health", "--check-online", "--update-online"
                     If args.Length > 1 Then Throw New ArgumentException("Unexpected launcher arguments.")
@@ -143,9 +193,16 @@ Namespace IndependentDismLauncher
             End Select
             Dim key = LoadPinnedKey()
             Dim initial = InitialVersion()
-            Dim root = LauncherRoot()
             Dim architecture = RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant()
             Dim cancellation = CancellationToken.None
+            If command = "--setup" Then
+                Dim folder = PackageFolder(args(1))
+                Dim approved = ReadPackage(folder, key, initial, architecture, True)
+                Dim dpi = SetupUserInstallation(folder, approved, key, architecture, initial, cancellation)
+                WriteLine(Console.OpenStandardOutput(), "SETUP|" & initial.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                Return 0
+            End If
+            Dim root = LauncherRoot()
             If command = "--launch-auto" OrElse (args.Length = 0 AndAlso AutoUpdateEnabled()) Then
                 Dim problem = AutoUpdateWindow.Run(Function(token, progress) RunOnline(root, architecture, key, FeedBase(), True, token, progress))
                 If problem IsNot Nothing Then
@@ -163,11 +220,8 @@ Namespace IndependentDismLauncher
                 Case "--install"
                     Dim folder = PackageFolder(args(1))
                     Dim approved = ReadPackage(folder, key, initial, architecture, True)
-                    IndependentUpdateBootstrap.ProvisionNew(root, approved, Path.Combine(folder, approved.AssetName), initial, architecture, key, cancellation)
-                    Using confirmed = IndependentConfirmedRelease.Open(root, key, cancellation)
-                        Dim dpi = confirmed.RunStartupHealth(cancellation)
-                        WriteLine(Console.OpenStandardOutput(), "INSTALLED|" & confirmed.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
-                    End Using
+                    Dim dpi = IndependentUpdateBootstrap.ProvisionNew(root, approved, Path.Combine(folder, approved.AssetName), initial, architecture, key, cancellation)
+                    WriteLine(Console.OpenStandardOutput(), "INSTALLED|" & approved.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
                 Case "--check-online", "--update-online"
                     WriteLine(Console.OpenStandardOutput(), RunOnline(root, architecture, key, FeedBase(), command = "--update-online", cancellation))
                 Case "--update"

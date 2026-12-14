@@ -8,10 +8,11 @@ Namespace IndependentDismGui
     ' Installer-only primitive. The installer must choose a genuinely new
     ' installation directory beneath its own trusted parent and obtain the
     ' pinned key independently of the package. Never use it to recover
-    ' lost state or an existing installation; never execute or elevate here.
+    ' lost state or an existing installation; no elevation is performed.
     Friend NotInheritable Class IndependentUpdateBootstrap
-        Friend Shared Sub ProvisionNew(root As String, manifest As IndependentUpdateManifest, archivePath As String, expectedVersion As Version, architecture As String, trustedPublisherSpki As Byte(), cancellation As CancellationToken)
+        Friend Shared Function ProvisionNew(root As String, manifest As IndependentUpdateManifest, archivePath As String, expectedVersion As Version, architecture As String, trustedPublisherSpki As Byte(), cancellation As CancellationToken, Optional structuralFixtureOnly As Boolean = False) As Integer
             cancellation.ThrowIfCancellationRequested()
+            Dim dpi As Integer = 0
             If manifest Is Nothing Then Throw New ArgumentNullException(NameOf(manifest))
             If Not Path.IsPathFullyQualified(root) OrElse Not Path.IsPathFullyQualified(archivePath) OrElse root.StartsWith("\\", StringComparison.Ordinal) OrElse archivePath.StartsWith("\\", StringComparison.Ordinal) Then Throw New SecurityException("Initial installation requires absolute local paths.")
             Dim full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root))
@@ -47,12 +48,19 @@ Namespace IndependentDismGui
                     Dim state = IndependentUpdateState.Initial(architecture, approved.ReleaseVersion)
                     Using persisted = IndependentUpdateProof.OpenPayload(full, state, trustedPublisherSpki, cancellation)
                         persisted.CheckFileSet(cancellation)
+                        ' Initial publication must obey the same real startup
+                        ' health requirement as every later update. Only the
+                        ' isolated structural CI fixture may skip execution.
+                        If Not structuralFixtureOnly Then dpi = IndependentUpdateHealth.Run(candidate, architecture, approved.ReleaseVersion, cancellation)
+                        persisted.CheckFileSet(cancellation)
+                        payload.CheckFileSet(cancellation)
                         cancellation.ThrowIfCancellationRequested()
                         Using journal = IndependentUpdateJournal.Provision(full, architecture, approved.ReleaseVersion)
                         End Using
                     End Using
                 End Using
             End Using
-        End Sub
+            Return dpi
+        End Function
     End Class
 End Namespace

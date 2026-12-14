@@ -107,6 +107,30 @@ try {
     Write-Host 'PASS: release packager signed real EXE/DLL bytes and rejected wrong version'
     New-SignedPackage $wrong $PreviousGui '1.2.2' $outsider
     New-SignedPackage $badHealth $NewGui '1.2.4' $publisher
+    # Actual separate setup invocation, using the fixed OS per-user path.
+    # This directory is disposable on hosted CI only; never delete an
+    # existing user installation, even in a test.
+    $setupTarget = Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) "DISM GUI Independent-$($env:TARGET_ARCH)"
+    if (Test-Path -LiteralPath $setupTarget) { throw 'Fixed setup fixture destination already exists.' }
+    $setupOwned = $false
+    $distributionExe = Join-Path $launcherBuild 'DISM GUI Launcher.exe'
+    try {
+        Invoke-Launcher $distributionExe @('--setup',$wrong) $false 'Publisher signature verification failed'
+        if (Test-Path -LiteralPath $setupTarget) { throw 'Wrong publisher created setup directory.' }
+        Invoke-Launcher $distributionExe @('--setup',$initial) $true '^SETUP\|1\.2\.2\|[0-9]+$'
+        $setupOwned = $true
+        $installedExe = Join-Path $setupTarget 'DISM GUI Launcher.exe'
+        if ((Get-FileHash -LiteralPath $installedExe -Algorithm SHA256).Hash -cne (Get-FileHash -LiteralPath $distributionExe -Algorithm SHA256).Hash) { throw 'Setup copied different launcher bytes.' }
+        Invoke-Launcher $installedExe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.2$')
+        Invoke-Launcher $distributionExe @('--setup',$initial) $false 'already exists'
+        Invoke-Launcher $installedExe @('--update',$update) $true '^UPDATED\|1\.2\.3\|[0-9]+$'
+        Invoke-Launcher $installedExe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
+        Write-Host 'PASS: fixed per-user setup, launcher byte identity, repeat-install rejection and authenticated upgrade'
+    } finally {
+        if ($setupOwned -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+            Remove-Item -LiteralPath $setupTarget -Recurse -Force
+        }
+    }
     Invoke-Launcher $exe @('--install',$wrong) $false 'Publisher signature verification failed'
     if (Test-Path -LiteralPath (Join-Path $launcherDir 'state')) { throw 'Wrong publisher created installation state.' }
     Invoke-Launcher $exe @('--install',$initial) $true '^INSTALLED\|1\.2\.2\|[0-9]+$'

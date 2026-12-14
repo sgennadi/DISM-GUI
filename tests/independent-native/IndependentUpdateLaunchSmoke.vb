@@ -122,6 +122,19 @@ Namespace NativeSmoke
                         rejected = True
                     End Try
                     Require(rejected AndAlso Not Directory.Exists(root), "initial installation rejects untrusted signing key before creating state")
+                    ' A valid signature is insufficient when initial GUI
+                    ' bytes report a different assembly version.
+                    Dim invalidInitialFolder = Path.Combine(workspace, "invalid-initial")
+                    Directory.CreateDirectory(invalidInitialFolder)
+                    Dim invalidInitial = MakeRelease(invalidInitialFolder, gui, architecture, current, New Version(1, 2, 1), publisher)
+                    Dim failedInitialRoot = Path.Combine(workspace, "failed-initial")
+                    rejected = False
+                    Try
+                        IndependentUpdateBootstrap.ProvisionNew(failedInitialRoot, invalidInitial.Manifest, invalidInitial.Archive, current, architecture, pinnedKey, CancellationToken.None)
+                    Catch ex As SecurityException
+                        rejected = True
+                    End Try
+                    Require(rejected AndAlso Not File.Exists(Path.Combine(failedInitialRoot, "activation.state")), "initial GUI startup identity failure never publishes confirmed journal")
                     IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, pinnedKey, CancellationToken.None)
                     Dim oldExe As String
                     Using confirmed = IndependentConfirmedRelease.Open(root, pinnedKey, CancellationToken.None)

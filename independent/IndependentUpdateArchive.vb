@@ -119,14 +119,7 @@ Namespace IndependentDismGui
                     ValidateEntries(zip, cancellation)
                     Dim destination = Path.Combine(parent, "independent-update-" & Guid.NewGuid().ToString("N"))
                     If Directory.Exists(destination) OrElse File.Exists(destination) Then Throw New SecurityException("Staging path already exists.")
-                    Dim security As New DirectorySecurity()
-                    security.SetAccessRuleProtection(True, False)
-                    Using identity = WindowsIdentity.GetCurrent()
-                        For Each sid In New SecurityIdentifier() {identity.User, New SecurityIdentifier(WellKnownSidType.LocalSystemSid, Nothing), New SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, Nothing)}
-                            security.AddAccessRule(New FileSystemAccessRule(sid, FileSystemRights.FullControl, InheritanceFlags.ContainerInherit Or InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow))
-                        Next
-                    End Using
-                    FileSystemAclExtensions.CreateDirectory(security, destination)
+                    IndependentUpdateAccess.CreatePrivateRoot(destination)
                     Dim transferred As Boolean = False
                     Try
                         CheckAncestors(New DirectoryInfo(destination))
