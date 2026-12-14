@@ -196,7 +196,21 @@ function Invoke-HttpsLauncherSmoke {
             $started = $true
             $stderr = $parent.StandardError.ReadToEndAsync()
             $ready = $parent.StandardOutput.ReadLineAsync()
-            if (-not $ready.Wait(180000) -or $ready.Result -cnotmatch '^SESSION\|([0-9]+)\|([0-9]+)$') { throw 'Updated GUI session did not become ready.' }
+            if (-not $ready.Wait(180000) -or $ready.Result -cnotmatch '^SESSION\|([0-9]+)\|([0-9]+)$') {
+                # Capture the evidence before cleanup. The feed request
+                # sequence and journal distinguish a missing observer
+                # message from a genuine failed download or activation.
+                $observedRequests = @(Get-Content -LiteralPath $requestsFile -ErrorAction SilentlyContinue)
+                $journalPath = Join-Path $auto 'state/activation.state'
+                $journalText = if (Test-Path -LiteralPath $journalPath -PathType Leaf) { (Get-Content -LiteralPath $journalPath -Raw) } else { '<missing>' }
+                $observedReply = if ($ready.IsCompletedSuccessfully) { [string]$ready.Result } else { '<no readiness line>' }
+                $processState = if ($parent.HasExited) { "exit=$($parent.ExitCode)" } else { 'still running' }
+                Write-Host "Automatic HTTPS failure diagnostics: launcher $processState; reply=$observedReply; requests=$($observedRequests -join ', '); state=$journalText"
+                $descendants = @(Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$($parent.Id)" -ErrorAction SilentlyContinue)
+                foreach ($descendant in $descendants) { Write-Host "Automatic launcher child: PID=$($descendant.ProcessId); name=$($descendant.Name); path=$($descendant.ExecutablePath)" }
+                if ($stderr.IsCompletedSuccessfully) { Write-Host "Automatic launcher stderr: $($stderr.Result)" }
+                throw 'Updated GUI session did not become ready.'
+            }
             $childId = [int]$Matches[1]
             $actual = Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$childId"
             $expectedExe = [IO.Path]::GetFullPath((Join-Path $auto "state/versions/$($env:TARGET_ARCH)/1.2.3/DISM GUI Independent.exe"))

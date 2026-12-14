@@ -120,10 +120,12 @@ try {
     Invoke-Launcher $exe @('--update-online') $false 'Online update feed is not configured'
     Invoke-Launcher $exe @('--update',$update) $false 'Replay, downgrade or same-version release rejected'
     Invoke-Launcher $exe @('--launch','arbitrary.exe') $false 'Unexpected launcher arguments'
-    # Test both normal launch and automatic-update fallback without a feed.
-    foreach ($mode in @('--launch','--launch-auto')) {
+    # Exercise the default no-argument path as well as explicit normal
+    # launch and automatic-update fallback without a feed.
+    foreach ($mode in @('--launch','--launch-auto','default')) {
         $parent = [Diagnostics.Process]::new()
-        $parent.StartInfo = New-LaunchInfo $exe @($mode)
+        $launchArguments = if ($mode -ceq 'default') { @() } else { @($mode) }
+        $parent.StartInfo = New-LaunchInfo $exe @($launchArguments)
         $started = $false
         $child = $null
         try {

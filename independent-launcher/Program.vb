@@ -193,8 +193,17 @@ Namespace IndependentDismLauncher
                                 WriteLine(Console.OpenStandardOutput(), "HEALTHY|" & confirmed.ReleaseVersion.ToString(3) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
                             Case "--launch"
                                 Return confirmed.RunGuiSession(cancellation, Sub(child, dpi)
-                                                                                ' Used by the separate-process CI harness.
-                                                                                If args.Length > 0 Then WriteLine(Console.OpenStandardOutput(), "SESSION|" & child.Id.ToString(CultureInfo.InvariantCulture) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                                                                                ' Report readiness to an observing parent even
+                                                                                ' for the true no-argument launch path. A normal
+                                                                                ' desktop invocation needs no console window.
+                                                                                If args.Length > 0 OrElse Console.IsOutputRedirected Then
+                                                                                    Try
+                                                                                        WriteLine(Console.OpenStandardOutput(), "SESSION|" & child.Id.ToString(CultureInfo.InvariantCulture) & "|" & dpi.ToString(CultureInfo.InvariantCulture))
+                                                                                    Catch ex As IOException When args.Length = 0
+                                                                                        ' Losing an optional observer must not
+                                                                                        ' interrupt an already usable GUI session.
+                                                                                    End Try
+                                                                                End If
                                                                             End Sub)
                         End Select
                     End Using
