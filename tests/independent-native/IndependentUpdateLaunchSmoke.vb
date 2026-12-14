@@ -46,6 +46,49 @@ Namespace NativeSmoke
             Require(rejected, "invalid candidate readiness response rejected")
         End Sub
 
+        ' Windows may retain an image mapping or a scanner may briefly open
+        ' the just-exited test EXE. Only this destructive fixture operation
+        ' retries sharing/lock violations; production verification never does.
+        Private Function OpenFixtureForTamper(path As String, timeout As TimeSpan) As FileStream
+            Dim clock = System.Diagnostics.Stopwatch.StartNew()
+            Do
+                Try
+                    Return New FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                Catch ex As IOException When ex.HResult = -2147024864 OrElse ex.HResult = -2147024863
+                    If clock.Elapsed >= timeout Then Throw
+                    Thread.Sleep(50)
+                End Try
+            Loop
+        End Function
+
+        Private Sub VerifyTamperRetry(workspace As String)
+            Dim path = IO.Path.Combine(workspace, "sharing-regression.bin")
+            File.WriteAllBytes(path, New Byte() {65})
+            Using blocker As New FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+                Dim timedOut = False
+                Try
+                    Using unexpected = OpenFixtureForTamper(path, TimeSpan.FromMilliseconds(250))
+                    End Using
+                Catch ex As IOException When ex.HResult = -2147024864 OrElse ex.HResult = -2147024863
+                    timedOut = True
+                End Try
+                Require(timedOut, "tamper fixture refuses a persistently locked file")
+                Dim releaseTask = System.Threading.Tasks.Task.Run(
+                    Sub()
+                        Thread.Sleep(300)
+                        blocker.Dispose()
+                    End Sub)
+                Try
+                    Using writer = OpenFixtureForTamper(path, TimeSpan.FromSeconds(5))
+                        Require(writer.ReadByte() = 65, "tamper fixture retries only until exclusive file access becomes available")
+                    End Using
+                Finally
+                    releaseTask.GetAwaiter().GetResult()
+                End Try
+            End Using
+            File.Delete(path)
+        End Sub
+
         Public Sub Run(args As String())
             If args.Length <> 3 Then Throw New ArgumentException("Expected new and previous published GUI fixture directories.")
             Dim gui = Path.GetFullPath(args(1))
@@ -68,6 +111,7 @@ Namespace NativeSmoke
             IndependentUpdateAccess.CreatePrivateRoot(workspace)
             Dim root = Path.Combine(workspace, "install")
             Try
+                VerifyTamperRetry(workspace)
                 Using publisher = RSA.Create(3072), outsider = RSA.Create(3072)
                     Dim pinnedKey = publisher.ExportSubjectPublicKeyInfo()
                     Dim baseline = MakeRelease(workspace, previousGui, architecture, current, New Version(1, 2, 1), publisher)
@@ -261,7 +305,7 @@ Namespace NativeSmoke
                     Require(rejected, "missing persisted proof blocks confirmed slot")
                     File.WriteAllBytes(signaturePath, validSignature)
                     Dim confirmedExe = Path.Combine(confirmedDirectory, IndependentUpdateArchive.ExecutableName)
-                    Using writer As New FileStream(confirmedExe, FileMode.Open, FileAccess.ReadWrite, FileShare.None)
+                    Using writer = OpenFixtureForTamper(confirmedExe, TimeSpan.FromSeconds(10))
                         Dim old = writer.ReadByte()
                         writer.Position = 0
                         writer.WriteByte(CByte(old Xor 1))

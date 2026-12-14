@@ -1,5 +1,49 @@
 # Dot-sourced by Run-LauncherSmoke.ps1. Uses the actual published launcher,
 # actual signed GUI archives and the production HttpClient/TLS validation path.
+# CurrentUser Root imports can display a Windows trust-confirmation dialog.
+# Use the machine Root store only on the disposable elevated hosted runner.
+# Even certificate tooling must have a finite timeout and report its failure.
+function Invoke-CiCertificateTool([string[]]$Arguments) {
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path ([Environment]::SystemDirectory) 'certutil.exe'))
+    $process.StartInfo.UseShellExecute = $false
+    $process.StartInfo.CreateNoWindow = $true
+    $process.StartInfo.RedirectStandardOutput = $true
+    $process.StartInfo.RedirectStandardError = $true
+    foreach ($argument in $Arguments) { $process.StartInfo.ArgumentList.Add($argument) }
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Cannot start certificate store utility.' }
+        $started = $true
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(30000)) { throw "Certificate store utility timed out: $($Arguments -join ' ')" }
+        if (-not $stdout.Wait(5000) -or -not $stderr.Wait(5000)) { throw 'Certificate store utility stream timeout.' }
+        if ($process.ExitCode -ne 0) { throw "Certificate store utility failed: $($process.ExitCode); $($stdout.Result); $($stderr.Result)" }
+    } finally {
+        if ($started -and -not $process.HasExited) {
+            $process.Kill($true)
+            if (-not $process.WaitForExit(5000)) { throw 'Certificate store utility did not terminate.' }
+        }
+        $process.Dispose()
+    }
+}
+
+function Get-CiRootCount([string]$Thumbprint) {
+    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','LocalMachine')
+    try {
+        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
+        return $store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$Thumbprint,$false).Count
+    } finally { $store.Dispose() }
+}
+
+function Remove-CiTlsRoot([string]$Thumbprint) {
+    if ((Get-CiRootCount $Thumbprint) -gt 0) {
+        Invoke-CiCertificateTool @('-f','-delstore','Root',$Thumbprint)
+    }
+    if ((Get-CiRootCount $Thumbprint) -ne 0) { throw 'Ephemeral TLS CA remains trusted.' }
+}
+
 function Invoke-HttpsLauncherSmoke {
     param(
         [Parameter(Mandatory)][string]$Work,
@@ -12,6 +56,11 @@ function Invoke-HttpsLauncherSmoke {
     if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
         throw 'Real TLS test requires a disposable GitHub-hosted Windows runner.'
     }
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+        if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'TLS fixture requires an already elevated hosted runner; no elevation is attempted.' }
+    } finally { $identity.Dispose() }
     $tlsWork = Join-Path $Work 'https-loopback'
     New-PrivateDirectory $tlsWork
     $rootKey = $null; $leafKey = $null; $rootCert = $null; $leafPublic = $null; $leafCert = $null
@@ -82,16 +131,14 @@ function Invoke-HttpsLauncherSmoke {
         if (@(Get-Content -LiteralPath $requestsFile).Count -ne 0) { throw 'Untrusted TLS connection sent an HTTP request.' }
         Write-Host 'PASS: unknown TLS CA rejected before HTTP request'
 
-        # Only the unique ephemeral CA is trusted, only in the disposable
-        # runner's current-user store. Never bypass certificate validation.
+        # Unique test-only public CA in the disposable machine store.
+        # No certificate-validation callback or production setting is changed.
+        if ((Get-CiRootCount $rootCert.Thumbprint) -ne 0) { throw 'Unexpected pre-existing fixture CA.' }
         $trustAttempted = $true
-        certutil.exe -user -f -addstore Root $rootFile | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw 'Unable to trust ephemeral CI TLS CA.' }
-        $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
-        try {
-            $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
-            if ($store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$rootCert.Thumbprint,$false).Count -ne 1) { throw 'Fixture CA missing from trust store.' }
-        } finally { $store.Dispose() }
+        Write-Host 'Installing ephemeral CI TLS CA into LocalMachine Root (30-second deadline)'
+        Invoke-CiCertificateTool @('-f','-addstore','Root',$rootFile)
+        if ((Get-CiRootCount $rootCert.Thumbprint) -ne 1) { throw 'Fixture CA missing from machine trust store.' }
+        Write-Host 'PASS: test CA provisioned without interactive trust dialog'
 
         function Set-FeedMode([string]$Mode) {
             [IO.File]::WriteAllText($modeFile,$Mode)
@@ -167,6 +214,14 @@ function Invoke-HttpsLauncherSmoke {
         }
         Invoke-Launcher $autoExe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
         Write-Host 'PASS: no-argument launcher downloaded signed release via TLS, activated it and opened the updated GUI'
+
+        # Regression: removing the CI CA must restore the original trust
+        # boundary. Use a fresh real Launcher process while TLS still runs.
+        Remove-CiTlsRoot $rootCert.Thumbprint
+        Set-FeedMode 'valid'
+        Invoke-Launcher $autoExe @('--check-online') $false 'SSL|TLS|certificate|authentication|secure connection'
+        if (@(Get-Content -LiteralPath $requestsFile).Count -ne 0) { throw 'Removed CA still permits an HTTP request.' }
+        Write-Host 'PASS: removed test CA no longer authorizes actual TLS connections'
     } finally {
         try {
             if ($null -ne $server) {
@@ -176,21 +231,8 @@ function Invoke-HttpsLauncherSmoke {
         } finally {
             try {
                 if ($null -ne $rootCert -and $trustAttempted) {
-                    # Remove only this uniquely generated certificate.
-                    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
-                    try {
-                        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
-                        $present = $store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$rootCert.Thumbprint,$false).Count
-                    } finally { $store.Dispose() }
-                    if ($present -gt 0) {
-                        certutil.exe -user -f -delstore Root $rootCert.Thumbprint | Out-Null
-                        if ($LASTEXITCODE -ne 0) { throw 'Failed to remove ephemeral CI TLS CA.' }
-                    }
-                    $store = [Security.Cryptography.X509Certificates.X509Store]::new('Root','CurrentUser')
-                    try {
-                        $store.Open([Security.Cryptography.X509Certificates.OpenFlags]::ReadOnly)
-                        if ($store.Certificates.Find([Security.Cryptography.X509Certificates.X509FindType]::FindByThumbprint,$rootCert.Thumbprint,$false).Count -ne 0) { throw 'Ephemeral TLS CA remains trusted.' }
-                    } finally { $store.Dispose() }
+                    # Idempotent removal of this exact CI CA on all exit paths.
+                    Remove-CiTlsRoot $rootCert.Thumbprint
                 }
             } finally {
                 foreach ($object in @($leafCert,$leafPublic,$rootCert,$leafKey,$rootKey)) { if ($null -ne $object) { $object.Dispose() } }
