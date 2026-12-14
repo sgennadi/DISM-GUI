@@ -20,9 +20,8 @@ Namespace IndependentDismGui
             Public InheritHandle As Integer
         End Structure
 
-        <DllImport("kernel32.dll", EntryPoint:="CreateDirectoryW", CharSet:=CharSet.Unicode, SetLastError:=True, ExactSpelling:=True)>
-        <return: MarshalAs(UnmanagedType.Bool)>
-        Private Shared Function CreateDirectoryNative(pathValue As String, ByRef attributes As NativeSecurityAttributes) As Boolean
+        <DllImport("kernel32.dll", EntryPoint:="CreateDirectoryW", CharSet:=CharSet.Unicode, SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function CreateDirectoryNative(pathValue As String, ByRef attributes As NativeSecurityAttributes) As <MarshalAs(UnmanagedType.Bool)> Boolean
         End Function
 
         Private Shared Function TrustedSids() As HashSet(Of SecurityIdentifier)
