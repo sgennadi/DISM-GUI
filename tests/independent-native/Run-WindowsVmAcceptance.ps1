@@ -57,13 +57,30 @@ function Receive-OfficialMedia([string]$Uri, [string]$Destination, [string[]]$Ho
     try {
         $current = [uri]$Uri
         for ($i=0; $i -le 8; $i++) {
-            if ($current.Scheme -ne 'https' -or $current.UserInfo -or -not $current.IsDefaultPort -or $current.DnsSafeHost -notin $Hosts) { throw "Unexpected media download origin: $($current.DnsSafeHost)" }
+            if ($current.Scheme -ne 'https' -or $current.UserInfo -or -not $current.IsDefaultPort -or $current.DnsSafeHost -notin $Hosts) {
+                throw "Unexpected media download origin: scheme=$($current.Scheme); host=$($current.DnsSafeHost); port=$($current.Port); credentials=$([bool]$current.UserInfo); allowedHosts=$($Hosts -join ',')"
+            }
             $response = $client.GetAsync($current,[Net.Http.HttpCompletionOption]::ResponseHeadersRead,$cts.Token).GetAwaiter().GetResult()
             try {
                 $status = [int]$response.StatusCode
                 if ($status -in 301,302,303,307,308) {
                     if ($null -eq $response.Headers.Location) { throw 'Media redirect has no location.' }
-                    $current = [uri]::new($current,$response.Headers.Location)
+                    $next = [uri]::new($current,$response.Headers.Location)
+                    # Fedora's versioned archive aliases can advertise an
+                    # absolute http Location. Never make a plaintext request:
+                    # only upgrade this narrowly recognized same-host path
+                    # to TLS, from an already authenticated HTTPS response.
+                    if ($current.Scheme -ceq 'https' -and $current.DnsSafeHost -ieq 'fedorapeople.org' -and
+                        $next.Scheme -ceq 'http' -and $next.DnsSafeHost -ieq 'fedorapeople.org' -and
+                        $next.IsDefaultPort -and -not $next.UserInfo -and -not $next.Query -and -not $next.Fragment -and
+                        $next.AbsolutePath -cmatch '^/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-[0-9]+\.[0-9]+\.[0-9]+-[0-9]+/virtio-win(?:-[0-9]+\.[0-9]+\.[0-9]+)?\.iso$') {
+                        $builder = [UriBuilder]::new($next)
+                        $builder.Scheme = 'https'
+                        $builder.Port = -1
+                        $next = $builder.Uri
+                        Write-Host 'Fedora archive Location upgraded to HTTPS; no HTTP request sent.'
+                    }
+                    $current = $next
                     continue
                 }
                 $response.EnsureSuccessStatusCode() | Out-Null
@@ -168,8 +185,18 @@ function Add-VirtioFixtures {
     # Public upstream Windows 10+ attestation-signed packages. Never install
     # a certificate, MSI, EXE, driver or test-signing setting into the host.
     $iso = Join-Path $work 'virtio-win.iso'
-    $hash = Receive-OfficialMedia 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso' $iso @('fedorapeople.org') 2147483648
-    $report.DriverSources += "Upstream virtio-win ISO SHA256=$hash"
+    $uri = 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso'
+    try {
+        $hash = Receive-OfficialMedia -Uri $uri -Destination $iso -Hosts @('fedorapeople.org') -Limit 2147483648
+    } catch {
+        $report.Notes += ('Stable virtio alias: ' + $_.Exception.Message)
+        if (Test-Path -LiteralPath $iso -PathType Leaf) { Remove-Item -LiteralPath $iso -Force }
+        # A directly addressed upstream archive avoids redirect-dependent
+        # failures. This is a fallback fixture, not a claim of newest media.
+        $uri = 'https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.285-1/virtio-win-0.1.285.iso'
+        $hash = Receive-OfficialMedia -Uri $uri -Destination $iso -Hosts @('fedorapeople.org') -Limit 2147483648
+    }
+    $report.DriverSources += "Upstream virtio-win ISO $uri SHA256=$hash"
     try {
         $root = Get-IsoRoot $iso
         $platform = if ($arch -eq 'x64') { 'amd64' } else { 'arm64' }
@@ -181,13 +208,17 @@ function Add-VirtioFixtures {
                 if (-not (Test-Path -LiteralPath $folder -PathType Container)) { continue }
                 $infs = @(Get-ChildItem -LiteralPath $folder -File -Filter '*.inf')
                 $cats = @(Get-ChildItem -LiteralPath $folder -File -Filter '*.cat')
-                if ($infs.Count -eq 0 -or $cats.Count -eq 0 -or -not $used.Add($package.Name)) { continue }
+                if ($infs.Count -eq 0 -or $cats.Count -eq 0 -or $used.Contains($package.Name)) { continue }
                 $valid = @($cats | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_.FullName).Status -eq 'Valid' })
                 if ($valid.Count -eq 0) { continue }
+                $null = $used.Add($package.Name)
                 $destination = Join-Path $driverRoot ('virtio-' + $package.Name)
                 Copy-Item -LiteralPath $folder -Destination $destination -Recurse
                 $count++
-                if ($count -ge 16) { return }
+                if ($count -ge 16) {
+                    $report.Notes += "Public virtio package folders copied: $count (bounded fixture limit)"
+                    return
+                }
             }
         }
         $report.Notes += "Public virtio package folders copied: $count"
@@ -195,6 +226,119 @@ function Add-VirtioFixtures {
         Dismount-DiskImage -ImagePath $iso -ErrorAction SilentlyContinue | Out-Null
         Remove-Item -LiteralPath $iso -Force -ErrorAction SilentlyContinue
     }
+}
+
+
+# Discover additional genuine CopyINF groups from a bounded snapshot of the
+# exported OEM and official-media package directories. This is only fixture
+# preparation, not the production SetupAPI dependency resolver or trust gate.
+# Only literal bare INF names are reconstructed: macros, continuations,
+# relative subpaths and ambiguous packages are deliberately left to the
+# actual production parser. No INF or CAT bytes are rewritten.
+function Add-DiscoveredCopyInfFixtures {
+    $all = @(Get-ChildItem -LiteralPath $driverRoot -Recurse -File -Filter '*.inf' | Select-Object -First 513)
+    if ($all.Count -gt 512) { throw 'CopyINF discovery input exceeds 512 INF files.' }
+    $byName = @{}
+    $references = @{}
+    foreach ($inf in $all) {
+        if ($inf.Length -lt 1 -or $inf.Length -gt 16777216 -or ($inf.Attributes -band [IO.FileAttributes]::ReparsePoint)) { continue }
+        if (-not $byName.ContainsKey($inf.Name)) { $byName[$inf.Name] = [Collections.Generic.List[IO.FileInfo]]::new() }
+        $byName[$inf.Name].Add($inf)
+        $declared = @(Select-String -LiteralPath $inf.FullName -Pattern '^\s*CopyINF\s*=')
+        if ($declared.Count -eq 0) {
+            $references[$inf.FullName] = [string[]]@()
+            continue
+        }
+        $refs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+        $supported = $true
+        foreach ($match in $declared) {
+            # The narrow grammar cannot misinterpret strings or nested paths.
+            $line = ($match.Line -replace '^\s*CopyINF\s*=\s*','') -replace ';.*$',''
+            foreach ($raw in $line.Split(',')) {
+                $name = $raw.Trim().Trim('"')
+                if ($name -cnotmatch '^[A-Za-z0-9_.-]+\.inf$' -or $name -match '^\.' -or $name.Length -gt 120) {
+                    $supported = $false
+                    break
+                }
+                $null = $refs.Add($name)
+            }
+            if (-not $supported -or $refs.Count -gt 128) { $supported = $false; break }
+        }
+        if ($supported -and $refs.Count -gt 0) { $references[$inf.FullName] = [string[]]@($refs) }
+        $report.Notes += "CopyINF discovery candidate: $($inf.Name); literal=$supported; refs=$($refs -join ',')"
+    }
+
+    $created = 0
+    $attempts = 0
+    foreach ($primary in $all) {
+        if (-not $references.ContainsKey($primary.FullName) -or $references[$primary.FullName].Count -eq 0) { continue }
+        if ($attempts -ge 12 -or $created -ge 4) { break }
+        $attempts++
+        try {
+            $queue = [Collections.Generic.Queue[IO.FileInfo]]::new()
+            $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $folders = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+            $queue.Enqueue($primary)
+            while ($queue.Count -gt 0) {
+                $node = $queue.Dequeue()
+                if (-not $seen.Add($node.FullName)) { continue }
+                if ($seen.Count -gt 32) { throw 'CopyINF graph exceeds fixture limit.' }
+                if (-not $references.ContainsKey($node.FullName)) { throw "Unsupported CopyINF syntax: $($node.Name)" }
+                $null = $folders.Add($node.DirectoryName)
+                foreach ($reference in $references[$node.FullName]) {
+                    if (-not $byName.ContainsKey($reference)) { throw "Missing companion: $reference" }
+                    $matches = @($byName[$reference])
+                    $local = @($matches | Where-Object { $_.DirectoryName -ieq $node.DirectoryName })
+                    if ($local.Count -eq 1) { $queue.Enqueue($local[0]) }
+                    elseif ($matches.Count -eq 1) { $queue.Enqueue($matches[0]) }
+                    else { throw "Ambiguous companion: $reference" }
+                }
+            }
+            if ($folders.Count -le 1) {
+                $report.Notes += "CopyINF candidate already has colocated companions: $($primary.Name)"
+                continue
+            }
+
+            $destination = Join-Path $driverRoot ('copyinf-discovered-' + [guid]::NewGuid().ToString('N').Substring(0,12))
+            New-Item -ItemType Directory -Path $destination | Out-Null
+            $complete = $false
+            try {
+                $fileCount = 0
+                $bytes = 0L
+                foreach ($folder in $folders) {
+                    $entries = @(Get-ChildItem -LiteralPath $folder -Recurse -Force | Select-Object -First 2049)
+                    if ($entries.Count -gt 2048) { throw 'CopyINF source folder exceeds fixture entry limit.' }
+                    foreach ($entry in $entries) {
+                        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point in CopyINF fixture source.' }
+                        if ($entry.PSIsContainer) { continue }
+                        $fileCount++
+                        $bytes += $entry.Length
+                        if ($fileCount -gt 2048 -or $bytes -gt 536870912) { throw 'CopyINF fixture size limit exceeded.' }
+                        $relative = [IO.Path]::GetRelativePath($folder,$entry.FullName)
+                        $target = [IO.Path]::GetFullPath((Join-Path $destination $relative))
+                        if (-not $target.StartsWith($destination + '\',[StringComparison]::OrdinalIgnoreCase)) { throw 'CopyINF fixture escaped its root.' }
+                        $sourceHash = (Get-FileHash -LiteralPath $entry.FullName -Algorithm SHA256).Hash
+                        if (Test-Path -LiteralPath $target -PathType Leaf) {
+                            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $sourceHash) { throw "Conflicting companion payload: $relative" }
+                        } else {
+                            New-Item -ItemType Directory -Path (Split-Path -Parent $target) -Force | Out-Null
+                            [IO.File]::Copy($entry.FullName,$target,$false)
+                            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash -cne $sourceHash) { throw "CopyINF fixture payload hash mismatch: $relative" }
+                        }
+                    }
+                }
+                $complete = $true
+                $created++
+                $report.DriverSources += "Byte-identical discovered CopyINF layout: $($primary.Name); packages=$($seen.Count)"
+                Write-Host "Prepared discovered CopyINF layout: $($primary.Name); independent production audits still required."
+            } finally {
+                if (-not $complete) { Remove-Item -LiteralPath $destination -Recurse -Force }
+            }
+        } catch {
+            $report.Notes += "CopyINF discovery $($primary.Name): $($_.Exception.Message)"
+        }
+    }
+    $report.Notes += "Additional CopyINF layouts created: $created; candidates inspected: $attempts"
 }
 
 function Invoke-RealImage([string]$Source,[int]$Index,[string]$Kind) {
@@ -248,6 +392,7 @@ try {
     # The public driver fixture supplements Azure-specific installed packages
     # which may already be in a target image or require unavailable dependencies.
     try { Add-VirtioFixtures } catch { $report.Notes += ('Public driver fixture: ' + $_.Exception.Message) }
+    try { Add-DiscoveredCopyInfFixtures } catch { $report.Notes += ('Generic CopyINF discovery: ' + $_.Exception.Message) }
     if (@(Get-ChildItem -LiteralPath $driverRoot -Recurse -File -Filter '*.inf').Count -eq 0) { throw 'BLOCKED: no real OEM INF fixtures available.' }
     Save-Report
     $platform = if ($arch -eq 'x64') { 'amd64' } else { 'arm64' }
