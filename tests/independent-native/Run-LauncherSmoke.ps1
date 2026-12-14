@@ -124,8 +124,10 @@ try {
     # launch and automatic-update fallback without a feed.
     foreach ($mode in @('--launch','--launch-auto','default')) {
         $parent = [Diagnostics.Process]::new()
-        $launchArguments = if ($mode -ceq 'default') { @() } else { @($mode) }
-        $parent.StartInfo = New-LaunchInfo $exe @($launchArguments)
+        # Keep a genuinely empty argument array; PowerShell's assignment
+        # from an empty pipeline would otherwise produce a null value.
+        $launchArguments = @(if ($mode -cne 'default') { $mode })
+        $parent.StartInfo = New-LaunchInfo $exe $launchArguments
         $started = $false
         $child = $null
         try {
