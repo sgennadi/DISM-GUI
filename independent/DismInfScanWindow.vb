@@ -131,7 +131,7 @@ Namespace IndependentDismGui
             AddHandler Shown, Async Sub(sender, e)
                                   If Directory.Exists(folderBox.Text) Then Await ScanAsync()
                               End Sub
-            IndependentWindowLayout.Attach(Me)
+            IndependentWindowLayout.Attach(Me, New Size(640, 400))
             refreshButton.Enabled = Directory.Exists(folderBox.Text)
             status.Text = "Choose a trusted driver folder to compare."
         End Sub
@@ -368,7 +368,7 @@ Namespace IndependentDismGui
                 layout.Controls.Add(actions, 0, 1)
                 review.Controls.Add(layout)
                 review.CancelButton = cancel
-                IndependentWindowLayout.Attach(review)
+                IndependentWindowLayout.Attach(review, New Size(520, 340))
                 If review.ShowDialog(Me) <> DialogResult.OK Then Return
             End Using
             Dim tokenSource As New CancellationTokenSource()
@@ -447,7 +447,7 @@ Namespace IndependentDismGui
                 layout.Controls.Add(closeButton, 0, 2)
                 dialog.Controls.Add(layout)
                 dialog.CancelButton = closeButton
-                IndependentWindowLayout.Attach(dialog)
+                IndependentWindowLayout.Attach(dialog, New Size(600, 400))
                 dialog.ShowDialog(Me)
             End Using
         End Sub
@@ -555,7 +555,7 @@ Namespace IndependentDismGui
                 layout.Controls.Add(closeButton, 0, 3)
                 dialog.Controls.Add(layout)
                 dialog.CancelButton = closeButton
-                IndependentWindowLayout.Attach(dialog)
+                IndependentWindowLayout.Attach(dialog, New Size(640, 420))
                 dialog.ShowDialog(Me)
             End Using
         End Sub

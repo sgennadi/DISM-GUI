@@ -91,7 +91,7 @@ Namespace IndependentDismGui
                                          End Sub
             AddHandler FormClosed, Sub(sender, e) filterTimer.Dispose()
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
-            IndependentWindowLayout.Attach(Me)
+            IndependentWindowLayout.Attach(Me, New Size(650, 420))
             AddHandler grid.CellDoubleClick, AddressOf OpenDirectory
             AddHandler hashButton.Click, AddressOf HashSelected
             AddHandler FormClosing, AddressOf HandleClosing

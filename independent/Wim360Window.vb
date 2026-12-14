@@ -73,7 +73,7 @@ Namespace IndependentDismGui
             layout.Controls.Add(grid, 0, 3)
             layout.Controls.Add(summary, 0, 4)
             Me.Controls.Add(layout)
-            IndependentWindowLayout.Attach(Me)
+            IndependentWindowLayout.Attach(Me, New Size(780, 480))
 
             For Each item In inventory
                 leftIndex.Items.Add(item)

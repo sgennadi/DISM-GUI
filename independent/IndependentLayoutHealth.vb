@@ -5,6 +5,7 @@ Imports System.Drawing
 Imports System.Drawing.Imaging
 Imports System.Globalization
 Imports System.IO
+Imports System.Runtime.InteropServices
 Imports System.Text
 Imports System.Windows.Forms
 
@@ -13,6 +14,10 @@ Namespace IndependentDismGui
     ' auto-load is suppressed for servicing dialogs. No action is clicked.
     ' It reports real monitor DPI, not an invented high-DPI result.
     Friend NotInheritable Class IndependentLayoutHealth
+        <DllImport("user32.dll", ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function GetDpiForWindow(hwnd As IntPtr) As UInteger
+        End Function
+
         Private Shared Function Pixels(logical As Integer, dpi As Integer) As Integer
             Return CInt(Math.Round(logical * dpi / 96.0R))
         End Function
@@ -44,11 +49,14 @@ Namespace IndependentDismGui
             Next
         End Sub
 
-        Private Shared Sub Snapshot(window As Form, name As String, phase As String, folder As String, writer As TextWriter, failures As List(Of String))
+        Private Shared Sub Snapshot(window As Form, name As String, phase As String, folder As String, writer As TextWriter, failures As List(Of String), requiredDpi As Integer)
             window.PerformLayout()
             Dim localFailures As New List(Of String)()
             Dim checked As Integer
             Dim dpi = window.DeviceDpi
+            Dim nativeDpi = CInt(GetDpiForWindow(window.Handle))
+            If nativeDpi <> dpi OrElse dpi < 48 OrElse dpi > 768 Then Throw New IOException("LAYOUT-DPI-MISMATCH: WinForms=" & dpi & "; Windows=" & nativeDpi)
+            If requiredDpi <> 0 AndAlso dpi <> requiredDpi Then Throw New IOException("LAYOUT-DPI-MISMATCH: required=" & requiredDpi & "; actual=" & dpi)
             CheckControls(window, dpi, localFailures, checked)
             If checked = 0 Then localFailures.Add("No actionable controls found.")
             Dim screenArea = Screen.FromControl(window).WorkingArea
@@ -68,18 +76,18 @@ Namespace IndependentDismGui
             writer.Flush()
         End Sub
 
-        Private Shared Sub Exercise(window As Form, name As String, folder As String, writer As TextWriter, failures As List(Of String))
+        Private Shared Sub Exercise(window As Form, name As String, folder As String, writer As TextWriter, failures As List(Of String), requiredDpi As Integer)
             window.StartPosition = FormStartPosition.CenterScreen
             Dim finished As Boolean = False
             Dim failure As Exception = Nothing
             AddHandler window.Shown, Sub(sender, e)
                                          window.BeginInvoke(New Action(Sub()
                                                                            Try
-                                                                               Snapshot(window, name, "default", folder, writer, failures)
+                                                                               Snapshot(window, name, "default", folder, writer, failures, requiredDpi)
                                                                                Dim area = Screen.FromControl(window).WorkingArea
                                                                                window.Size = New Size(Math.Min(area.Width, Pixels(900, window.DeviceDpi)), Math.Min(area.Height, Pixels(540, window.DeviceDpi)))
                                                                                IndependentWindowLayout.FitWorkingArea(window)
-                                                                               Snapshot(window, name, "compact", folder, writer, failures)
+                                                                               Snapshot(window, name, "compact", folder, writer, failures, requiredDpi)
                                                                                finished = True
                                                                            Catch ex As Exception
                                                                                failure = ex
@@ -97,7 +105,9 @@ Namespace IndependentDismGui
             If args.Length = 0 OrElse Not String.Equals(args(0), "--internal-layout-health", StringComparison.Ordinal) Then Return False
             Environment.ExitCode = 1
             Try
-                If args.Length <> 3 Then Throw New ArgumentException("Expected fixture WIM and existing output directory.")
+                If args.Length <> 3 AndAlso args.Length <> 4 Then Throw New ArgumentException("Expected fixture WIM, existing output directory and optional required real DPI.")
+                Dim requiredDpi As Integer = 0
+                If args.Length = 4 AndAlso (Not Integer.TryParse(args(3), NumberStyles.None, CultureInfo.InvariantCulture, requiredDpi) OrElse requiredDpi < 48 OrElse requiredDpi > 768) Then Throw New ArgumentException("Required DPI must be 48-768.")
                 Dim image = Path.GetFullPath(args(1))
                 Dim output = Path.GetFullPath(args(2))
                 If Not File.Exists(image) OrElse Not Directory.Exists(output) Then Throw New IOException("Layout test fixture or output directory is missing.")
@@ -112,25 +122,25 @@ Namespace IndependentDismGui
                 Dim failures As New List(Of String)()
                 Using writer As New StreamWriter(Console.OpenStandardOutput(), New UTF8Encoding(False), 1024, True)
                     Using window As New MainWindow()
-                        Exercise(window, "main", output, writer, failures)
+                        Exercise(window, "main", output, writer, failures, requiredDpi)
                     End Using
                     Using window As New Wim360Window(image, inventory)
-                        Exercise(window, "wim360", output, writer, failures)
+                        Exercise(window, "wim360", output, writer, failures, requiredDpi)
                     End Using
                     Using window As New WimTreeCompareWindow(image, 1, 2)
-                        Exercise(window, "tree-compare", output, writer, failures)
+                        Exercise(window, "tree-compare", output, writer, failures, requiredDpi)
                     End Using
                     Using window As New WimDirectoryWindow(image, 1, False)
-                        Exercise(window, "directory", output, writer, failures)
+                        Exercise(window, "directory", output, writer, failures, requiredDpi)
                     End Using
                     Using window As New DismMountManagerWindow(image, False)
-                        Exercise(window, "mount-manager", output, writer, failures)
+                        Exercise(window, "mount-manager", output, writer, failures, requiredDpi)
                     End Using
                     Using window As New DismDriverInventoryWindow(mount, False)
-                        Exercise(window, "driver-inventory", output, writer, failures)
+                        Exercise(window, "driver-inventory", output, writer, failures, requiredDpi)
                     End Using
                     Using window As New DismInfScanWindow(mount, "")
-                        Exercise(window, "driver-studio", output, writer, failures)
+                        Exercise(window, "driver-studio", output, writer, failures, requiredDpi)
                     End Using
                     writer.WriteLine("LAYOUT-SUMMARY|" & If(failures.Count = 0, "PASS", "FAIL") & "|failures=" & failures.Count.ToString(CultureInfo.InvariantCulture))
                     writer.Flush()

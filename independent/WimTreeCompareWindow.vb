@@ -77,7 +77,7 @@ Namespace IndependentDismGui
             layout.Controls.Add(grid, 0, 3)
             layout.Controls.Add(status, 0, 4)
             Me.Controls.Add(layout)
-            IndependentWindowLayout.Attach(Me)
+            IndependentWindowLayout.Attach(Me, New Size(760, 460))
             status.Text = "Select Compare. File hashes and file data are not verified."
             AddHandler grid.CellValueNeeded, AddressOf ReadCell
             AddHandler scanButton.Click, AddressOf StartScan
@@ -260,7 +260,7 @@ Namespace IndependentDismGui
                 dialog.Controls.Add(layout)
                 dialog.AcceptButton = closeButton
                 dialog.CancelButton = closeButton
-                IndependentWindowLayout.Attach(dialog)
+                IndependentWindowLayout.Attach(dialog, New Size(700, 400))
                 dialog.ShowDialog(Me)
             End Using
         End Sub

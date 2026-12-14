@@ -217,38 +217,18 @@ if ($LASTEXITCODE -ne 0) { throw 'Real update startup trial failed' }
 & ./tests/independent-native/Run-LauncherSmoke.ps1 -WorkRoot $work -PreviousGui $previousGuiOut -NewGui $guiOut
 
 
-# Published GUI layout regression: real monitor DPI and two viewport sizes,
-# with only application-window renders retained as CI evidence.
+# Real measured-DPI layout acceptance and a negative required-DPI test.
 $layoutReport = Join-Path (Get-Location).Path 'ui-layout-report'
-New-Item -ItemType Directory -Path $layoutReport -Force | Out-Null
-$layoutInfo = [Diagnostics.ProcessStartInfo]::new()
-$layoutInfo.FileName = $guiExe
-$layoutInfo.WorkingDirectory = $guiOut
-$layoutInfo.UseShellExecute = $false
-$layoutInfo.CreateNoWindow = $true
-$layoutInfo.RedirectStandardOutput = $true
-$layoutInfo.RedirectStandardError = $true
-foreach ($argument in @('--internal-layout-health',$wim,$layoutReport)) { $layoutInfo.ArgumentList.Add($argument) }
-$layoutProcess = [Diagnostics.Process]::new()
-$layoutProcess.StartInfo = $layoutInfo
-$layoutStarted = $false
-$layoutBefore = (Get-FileHash -LiteralPath $wim -Algorithm SHA256).Hash
+& ./tests/independent-native/Run-LayoutAcceptance.ps1 -GuiExe $guiExe -FixtureWim $wim -ReportDirectory $layoutReport
+$layoutText = Get-Content -LiteralPath (Join-Path $layoutReport 'layout.txt') -Raw
+$measured = [regex]::Match($layoutText,'\|dpi=([0-9]+)\|')
+if (-not $measured.Success) { throw 'Missing actual layout DPI.' }
+$wrongDpi = if ([int]$measured.Groups[1].Value -eq 192) { 96 } else { 192 }
+$rejected = $false
 try {
-    if (-not $layoutProcess.Start()) { throw 'Cannot launch layout diagnostic.' }
-    $layoutStarted = $true
-    $layoutStdout = $layoutProcess.StandardOutput.ReadToEndAsync()
-    $layoutStderr = $layoutProcess.StandardError.ReadToEndAsync()
-    if (-not $layoutProcess.WaitForExit(120000)) { throw 'Layout diagnostic timed out.' }
-    if (-not $layoutStdout.Wait(10000) -or -not $layoutStderr.Wait(10000)) { throw 'Layout diagnostic output timed out.' }
-    $layoutStdout.Result | Set-Content -LiteralPath (Join-Path $layoutReport 'layout.txt') -Encoding utf8
-    $layoutStderr.Result | Set-Content -LiteralPath (Join-Path $layoutReport 'errors.txt') -Encoding utf8
-    Write-Host $layoutStdout.Result
-    if ($layoutProcess.ExitCode -ne 0 -or $layoutStdout.Result -notmatch 'LAYOUT-SUMMARY\|PASS\|failures=0') { throw "Published GUI layout diagnostic failed: $($layoutStderr.Result)" }
-    $layoutRows = @([regex]::Matches($layoutStdout.Result,'(?m)^LAYOUT\|[^\r\n]+\|PASS\r?$'))
-    if ($layoutRows.Count -ne 14 -or @(Get-ChildItem -LiteralPath $layoutReport -File -Filter '*.png').Count -ne 14) { throw 'Incomplete layout evidence.' }
-    if ((Get-FileHash -LiteralPath $wim -Algorithm SHA256).Hash -ne $layoutBefore) { throw 'Layout diagnostic modified its fixture.' }
-    Write-Host 'PASS: seven published GUI windows fit default and compact viewports at measured DPI.'
-} finally {
-    if ($layoutStarted -and -not $layoutProcess.HasExited) { $layoutProcess.Kill($true); $layoutProcess.WaitForExit() }
-    $layoutProcess.Dispose()
+    & ./tests/independent-native/Run-LayoutAcceptance.ps1 -GuiExe $guiExe -FixtureWim $wim -ReportDirectory (Join-Path $work 'wrong-dpi-layout') -RequiredDpi $wrongDpi
+} catch {
+    if ($_.Exception.Message -match 'LAYOUT-DPI-MISMATCH') { $rejected = $true } else { throw }
 }
+if (-not $rejected) { throw 'Layout gate accepted a different physical monitor DPI.' }
+Write-Host 'PASS: real DPI gate rejects a mismatched monitor scale; geometry tests are not real DPI evidence.'

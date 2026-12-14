@@ -38,5 +38,6 @@
     <Compile Include="../../independent/IndependentUpdateBootstrap.vb" Link="IndependentUpdateBootstrap.vb" />
     <Compile Include="../../independent/IndependentGuiLaunch.vb" Link="IndependentGuiLaunch.vb" />
     <Compile Include="../../independent/IndependentUpdateFeed.vb" Link="IndependentUpdateFeed.vb" />
+    <Compile Include="../../independent/IndependentWindowGeometry.vb" Link="IndependentWindowGeometry.vb" />
   </ItemGroup>
 </Project>

@@ -68,7 +68,7 @@ Namespace IndependentDismGui
                                          End Sub
             AddHandler inboxBox.CheckedChanged, Sub(sender, e) ApplyFilter()
             AddHandler FormClosed, Sub(sender, e) filterTimer.Dispose()
-            IndependentWindowLayout.Attach(Me)
+            IndependentWindowLayout.Attach(Me, New Size(640, 400))
             AddHandler refreshButton.Click, Async Sub(sender, e)
                                                 Await RefreshAsync()
                                             End Sub

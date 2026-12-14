@@ -1,38 +1,46 @@
 Option Strict On
 Imports System
 Imports System.Drawing
+Imports System.Runtime.CompilerServices
 Imports System.Windows.Forms
 
 Namespace IndependentDismGui
     Friend NotInheritable Class IndependentWindowLayout
-        Friend Shared Sub Attach(window As Form)
+        Private NotInheritable Class LogicalMinimum
+            Public ReadOnly Value As Size
+            Public Sub New(value As Size)
+                Me.Value = value
+            End Sub
+        End Class
+
+        Private Shared ReadOnly minimums As New ConditionalWeakTable(Of Form, LogicalMinimum)()
+
+        ' Preserve the original 96-DPI design minimum across monitor moves.
+        ' Do not infer it from a Form already scaled or clamped by WinForms.
+        Friend Shared Sub Attach(window As Form, minimumAt96 As Size)
+            If minimumAt96.Width < 1 OrElse minimumAt96.Height < 1 Then Throw New ArgumentOutOfRangeException(NameOf(minimumAt96))
+            minimums.Add(window, New LogicalMinimum(minimumAt96))
             window.AutoScaleDimensions = New SizeF(96.0F, 96.0F)
             window.AutoScaleMode = AutoScaleMode.Dpi
-            Dim minimumAt96 = window.MinimumSize
-            AddHandler window.Shown, Sub(sender, e) FitWorkingArea(window, minimumAt96)
+            AddHandler window.Shown, Sub(sender, e) FitWorkingArea(window)
             AddHandler window.DpiChanged, Sub(sender, e)
                                               If Not window.IsDisposed AndAlso window.IsHandleCreated Then
                                                   window.BeginInvoke(New Action(Sub()
-                                                                                   If Not window.IsDisposed Then FitWorkingArea(window, minimumAt96)
+                                                                                   If Not window.IsDisposed Then FitWorkingArea(window)
                                                                                End Sub))
                                               End If
                                           End Sub
         End Sub
 
-        Friend Shared Sub FitWorkingArea(window As Form, Optional minimumAt96 As Size = Nothing)
+        Friend Shared Sub FitWorkingArea(window As Form)
             If window.WindowState <> FormWindowState.Normal Then Return
+            Dim original As LogicalMinimum = Nothing
+            If Not minimums.TryGetValue(window, original) Then Throw New InvalidOperationException("Window layout was not attached.")
             Dim area = Screen.FromControl(window).WorkingArea
-            Dim minimum = window.MinimumSize
-            If Not minimumAt96.IsEmpty Then
-                Dim dpi = Math.Max(96, window.DeviceDpi)
-                minimum = New Size(CInt(Math.Round(minimumAt96.Width * dpi / 96.0R)), CInt(Math.Round(minimumAt96.Height * dpi / 96.0R)))
-            End If
-            window.MinimumSize = New Size(Math.Min(minimum.Width, area.Width), Math.Min(minimum.Height, area.Height))
-            Dim actual As New Size(Math.Min(window.Width, area.Width), Math.Min(window.Height, area.Height))
-            Dim left = Math.Max(area.Left, Math.Min(window.Left, area.Right - actual.Width))
-            Dim top = Math.Max(area.Top, Math.Min(window.Top, area.Bottom - actual.Height))
-            Dim bounds As New Rectangle(New Point(left, top), actual)
-            If window.Bounds <> bounds Then window.Bounds = bounds
+            If area.Width < 1 OrElse area.Height < 1 Then Return
+            Dim fit = IndependentWindowGeometry.Fit(window.Bounds, original.Value, area, window.DeviceDpi)
+            If window.MinimumSize <> fit.Minimum Then window.MinimumSize = fit.Minimum
+            If window.Bounds <> fit.Bounds Then window.Bounds = fit.Bounds
         End Sub
     End Class
 End Namespace

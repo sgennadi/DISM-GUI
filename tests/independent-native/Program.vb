@@ -211,6 +211,7 @@ Namespace NativeSmoke
             Require(before = Digest(image), "source remains unchanged")
             TestSplit(image, args(2))
             TestSolidEsd(image, args(3))
+            IndependentWindowGeometrySmoke.Run()
             IndependentUpdateSmoke.Run()
             IndependentUpdateArchiveSmoke.Run()
             IndependentUpdateJournalSmoke.Run()

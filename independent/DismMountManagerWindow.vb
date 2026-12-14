@@ -79,7 +79,7 @@ Namespace IndependentDismGui
             layout.Controls.Add(progressBar, 0, 5)
             layout.Controls.Add(status, 0, 6)
             Me.Controls.Add(layout)
-            IndependentWindowLayout.Attach(Me)
+            IndependentWindowLayout.Attach(Me, New Size(780, 500))
             AddHandler sourceButton.Click, AddressOf BrowseSource
             AddHandler folderButton.Click, AddressOf BrowseFolder
             AddHandler mountButton.Click, AddressOf StartMount
@@ -265,6 +265,7 @@ Namespace IndependentDismGui
                 layout.Controls.Add(buttons, 0, 2)
                 review.Controls.Add(layout)
                 review.CancelButton = cancel
+                IndependentWindowLayout.Attach(review, New Size(540, 320))
                 If review.ShowDialog(Me) <> DialogResult.OK OrElse Not acknowledge.Checked Then Return
             End Using
             Await ExecuteAsync(Function(report) DismNativeInventory.CleanupInvalidMounts(snapshot), "Cleanup invalid mounts")
