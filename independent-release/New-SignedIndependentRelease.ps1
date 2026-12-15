@@ -2,6 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$SourceDirectory,
     [Parameter(Mandatory)][string]$LicenseDirectory,
+    [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$WimlibBinaryZip,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [Parameter(Mandatory)][string]$Version,
     [Parameter(Mandatory)][ValidateSet('x86','x64','arm64')][string]$Architecture,
@@ -18,7 +19,7 @@ if (-not $cert.HasPrivateKey -or $cert.NotBefore -gt [DateTime]::Now -or $cert.N
 $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($cert)
 if ($null -eq $key) { throw 'An RSA private signing key is required.' }
 try {
-    New-IndependentSignedPackage -SourceDirectory $SourceDirectory -LicenseDirectory $LicenseDirectory -OutputDirectory $OutputDirectory -Version $Version -Architecture $Architecture -SigningKey $key
+    New-IndependentSignedPackage -SourceDirectory $SourceDirectory -LicenseDirectory $LicenseDirectory -OutputDirectory $OutputDirectory -Version $Version -Architecture $Architecture -SigningKey $key -WimlibBinaryZip $WimlibBinaryZip
 } finally {
     $key.Dispose()
     $cert.Dispose()

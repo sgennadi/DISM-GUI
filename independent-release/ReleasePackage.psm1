@@ -65,6 +65,8 @@ function Write-NewFile([string]$Path,[byte[]]$Bytes) {
     try { $stream.Write($Bytes,0,$Bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
 }
 
+. (Join-Path $PSScriptRoot 'Assert-OfficialWimlib.ps1')
+
 function New-IndependentSignedPackage {
     [CmdletBinding()]
     param(
@@ -73,7 +75,8 @@ function New-IndependentSignedPackage {
         [Parameter(Mandatory)][string]$OutputDirectory,
         [Parameter(Mandatory)][string]$Version,
         [Parameter(Mandatory)][ValidateSet('x86','x64','arm64')][string]$Architecture,
-        [Parameter(Mandatory)][Security.Cryptography.RSA]$SigningKey
+        [Parameter(Mandatory)][Security.Cryptography.RSA]$SigningKey,
+        [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$WimlibBinaryZip
     )
     if (-not $IsWindows) { throw 'Use Windows PowerShell 7 or later on Windows.' }
     $Architecture = $Architecture.ToLowerInvariant()
@@ -106,7 +109,8 @@ function New-IndependentSignedPackage {
     if (-not $files.ContainsKey("native/$Architecture/libwim-15.dll")) { throw 'Architecture-matched libwim-15.dll is missing.' }
     $noticeCount = 0
     foreach ($entry in [IO.DirectoryInfo]::new($licenses).EnumerateFileSystemInfos()) {
-        if ($entry -isnot [IO.FileInfo] -or ($entry.Extension -inotmatch '\A(?:\.txt|\.md|\.json|\.spdx)?\z')) { throw "Unexpected license notice entry: $($entry.Name)" }
+        $isPinnedSource = $entry.Name -ceq 'wimlib-1.14.5.tar.gz'
+        if ($entry -isnot [IO.FileInfo] -or (-not $isPinnedSource -and ($entry.Extension -inotmatch '\A(?:\.txt|\.md|\.json|\.spdx)?\z'))) { throw "Unexpected license notice entry: $($entry.Name)" }
         Assert-Name $entry.Name
         if ($entry.Length -lt 1 -or $entry.Length -gt 10485760) { throw 'License notice size outside limit.' }
         $files.Add("licenses/$($entry.Name)",$entry.FullName)
@@ -137,6 +141,7 @@ function New-IndependentSignedPackage {
             }
         }
 
+        Assert-OfficialWimlib $WimlibBinaryZip $Architecture $guards
         New-PrivatePackageDirectory $staging
         $asset = "DISM-GUI-Independent-$Version-win-$Architecture.zip"
         $archivePath = Join-Path $staging $asset

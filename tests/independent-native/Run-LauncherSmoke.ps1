@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][string]$WorkRoot,
     [Parameter(Mandatory)][string]$PreviousGui,
-    [Parameter(Mandatory)][string]$NewGui
+    [Parameter(Mandatory)][string]$NewGui,
+    [Parameter(Mandatory)][string]$WimlibBinaryZip
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -92,19 +93,54 @@ try {
     # The release packager, not the adversarial fixture helper, creates
     # the two valid packages. The test notice is not a redistribution grant.
     Import-Module ./independent-release/ReleasePackage.psm1 -Force
-    $fixtureNotices = Join-Path $work 'fixture-notices'
-    New-Item -ItemType Directory -Path $fixtureNotices | Out-Null
+    $materials = Join-Path $work 'verified-wimlib'
+    & ./independent-release/Get-WimlibReleaseMaterials.ps1 -Architecture $env:TARGET_ARCH -OutputDirectory $materials -BinaryZip $WimlibBinaryZip
+    $fixtureNotices = Join-Path $materials 'licenses'
     [IO.File]::WriteAllText((Join-Path $fixtureNotices 'CI-FIXTURE.txt'),'Test-only package. No release or redistribution authorization.')
-    $initialReport = New-IndependentSignedPackage -SourceDirectory $PreviousGui -LicenseDirectory $fixtureNotices -OutputDirectory $initial -Version '1.2.2' -Architecture $env:TARGET_ARCH -SigningKey $publisher
-    $updateReport = New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $update -Version '1.2.3' -Architecture $env:TARGET_ARCH -SigningKey $publisher
+    $initialReport = New-IndependentSignedPackage -SourceDirectory $PreviousGui -LicenseDirectory $fixtureNotices -OutputDirectory $initial -Version '1.2.2' -Architecture $env:TARGET_ARCH -SigningKey $publisher -WimlibBinaryZip $WimlibBinaryZip
+    $updateReport = New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $update -Version '1.2.3' -Architecture $env:TARGET_ARCH -SigningKey $publisher -WimlibBinaryZip $WimlibBinaryZip
     if ($initialReport.Version -cne '1.2.2' -or $updateReport.Version -cne '1.2.3') { throw 'Signed release packager identity mismatch.' }
     $wrongVersionOutput = Join-Path $work 'refused-version-package'
     $blocked = $false
     try {
-        New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $wrongVersionOutput -Version '1.2.4' -Architecture $env:TARGET_ARCH -SigningKey $publisher | Out-Null
+        New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $wrongVersionOutput -Version '1.2.4' -Architecture $env:TARGET_ARCH -SigningKey $publisher -WimlibBinaryZip $WimlibBinaryZip | Out-Null
     } catch { if ($_.Exception.Message -match 'file version does not match') { $blocked = $true } else { throw } }
     if (-not $blocked -or (Test-Path -LiteralPath $wrongVersionOutput)) { throw 'Packager did not reject an incorrect executable version.' }
-    Write-Host 'PASS: release packager signed real EXE/DLL bytes and rejected wrong version'
+    $archive = [IO.Compression.ZipFile]::OpenRead((Join-Path $update $updateReport.Asset))
+    try {
+        $entry = $archive.GetEntry('licenses/wimlib-1.14.5.tar.gz')
+        if ($null -eq $entry) { throw 'Signed source archive missing.' }
+        $sourceStream = $entry.Open()
+        try {
+            if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($sourceStream)) -cne '84221A3ABD5B91228F15F8E6065C335A336237B5738197B75BF419EEA561A194') { throw 'Signed source hash mismatch.' }
+        } finally { $sourceStream.Dispose() }
+        if (@($archive.Entries | Where-Object { $_.Name -like 'wimlib*-bin.zip' -or $_.Name -ieq 'wimlib-imagex.exe' }).Count -ne 0) { throw 'Unwanted upstream CLI or binary ZIP included.' }
+    } finally { $archive.Dispose() }
+    foreach ($fileName in @('wimlib-1.14.5.tar.gz','COPYING.LGPL.txt')) {
+        $badNotices = Join-Path $work ('bad-notices-' + $fileName)
+        New-Item -ItemType Directory -Path $badNotices | Out-Null
+        Get-ChildItem -LiteralPath $fixtureNotices -File | Copy-Item -Destination $badNotices
+        [IO.File]::AppendAllText((Join-Path $badNotices $fileName),'tampered')
+        $refused = Join-Path $work ('refused-' + $fileName)
+        $blocked = $false
+        try {
+            New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $badNotices -OutputDirectory $refused -Version '1.2.3' -Architecture $env:TARGET_ARCH -SigningKey $publisher -WimlibBinaryZip $WimlibBinaryZip | Out-Null
+        } catch { if ($_.Exception.Message -match 'source SHA-256 mismatch|member mismatch') { $blocked = $true } else { throw } }
+        if (-not $blocked -or (Test-Path -LiteralPath $refused)) { throw "Packager accepted altered upstream material: $fileName" }
+    }
+    $badGui = Join-Path $work 'bad-gui-dll'
+    $badNative = Join-Path $badGui "native/$($env:TARGET_ARCH)"
+    New-Item -ItemType Directory -Path $badNative -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $NewGui 'DISM GUI Independent.exe') -Destination $badGui
+    Get-ChildItem -LiteralPath (Join-Path $NewGui "native/$($env:TARGET_ARCH)") -File | Copy-Item -Destination $badNative
+    [IO.File]::AppendAllText((Join-Path $badNative 'libwim-15.dll'),'tampered')
+    $refused = Join-Path $work 'refused-dll'
+    $blocked = $false
+    try {
+        New-IndependentSignedPackage -SourceDirectory $badGui -LicenseDirectory $fixtureNotices -OutputDirectory $refused -Version '1.2.3' -Architecture $env:TARGET_ARCH -SigningKey $publisher -WimlibBinaryZip $WimlibBinaryZip | Out-Null
+    } catch { if ($_.Exception.Message -match 'member mismatch') { $blocked = $true } else { throw } }
+    if (-not $blocked -or (Test-Path -LiteralPath $refused)) { throw 'Packager accepted altered upstream DLL.' }
+    Write-Host 'PASS: signed EXE/DLL/source and notices, refused altered source, notice, DLL and wrong version'
     New-SignedPackage $wrong $PreviousGui '1.2.2' $outsider
     New-SignedPackage $badHealth $NewGui '1.2.4' $publisher
     # Actual separate setup invocation, using the fixed OS per-user path.

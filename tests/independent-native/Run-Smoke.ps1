@@ -214,7 +214,7 @@ New-Item -ItemType Directory -Path $previousNative -Force | Out-Null
 Get-ChildItem -LiteralPath $guiNative -File -Filter '*.dll' | Copy-Item -Destination $previousNative
 & (Join-Path $out 'NativeSmoke.exe') --update-launch-test $guiOut $previousGuiOut
 if ($LASTEXITCODE -ne 0) { throw 'Real update startup trial failed' }
-& ./tests/independent-native/Run-LauncherSmoke.ps1 -WorkRoot $work -PreviousGui $previousGuiOut -NewGui $guiOut
+& ./tests/independent-native/Run-LauncherSmoke.ps1 -WorkRoot $work -PreviousGui $previousGuiOut -NewGui $guiOut -WimlibBinaryZip $zip
 
 
 # Real measured-DPI layout acceptance and a negative required-DPI test.
