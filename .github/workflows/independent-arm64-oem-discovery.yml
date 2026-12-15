@@ -1,0 +1,25 @@
+name: Independent ARM64 OEM CopyINF discovery
+on:
+  push:
+    branches: [feature/independent-net11-reimplementation]
+    paths:
+      - 'tests/independent-native/Find-Arm64OemCopyInf.ps1'
+      - '.github/workflows/independent-arm64-oem-discovery.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  discover:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Inspect pinned Lenovo ARM64 deployment pack without executing it
+        shell: pwsh
+        run: ./tests/independent-native/Find-Arm64OemCopyInf.ps1 -ReportDirectory (Join-Path $env:RUNNER_TEMP 'oem-copyinf-report')
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm64-oem-copyinf-discovery
+          path: ${{ runner.temp }}/oem-copyinf-report/
+          if-no-files-found: error
