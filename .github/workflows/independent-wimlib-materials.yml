@@ -1,0 +1,52 @@
+name: Independent wimlib release materials (non-release)
+on:
+  push:
+    branches: [feature/independent-net11-reimplementation]
+    paths:
+      - 'independent-release/Get-WimlibReleaseMaterials.ps1'
+      - '.github/workflows/independent-wimlib-materials.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  materials:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, x64, arm64]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify exact upstream DLL, source and notices
+        shell: pwsh
+        env:
+          MATERIAL_ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path $env:RUNNER_TEMP ('wimlib-materials-' + $env:MATERIAL_ARCH)
+          ./independent-release/Get-WimlibReleaseMaterials.ps1 -Architecture $env:MATERIAL_ARCH -OutputDirectory $target
+          $evidence = Get-Content -LiteralPath (Join-Path $target 'provenance.json') -Raw | ConvertFrom-Json
+          if ($evidence.architecture -cne $env:MATERIAL_ARCH -or $evidence.runtimeCliIncluded -or $evidence.legalClearance) { throw 'Incorrect provenance status.' }
+          if (@(Get-ChildItem -LiteralPath $target -Recurse -File -Filter '*.exe').Count -ne 0) { throw 'CLI executable was included.' }
+          foreach ($item in $evidence.files) {
+            $path = Join-Path $target $item.path
+            if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $item.sha256) { throw 'Provenance hash mismatch.' }
+          }
+          # Negative test: an arbitrary file cannot impersonate the official ZIP.
+          $bad = Join-Path $env:RUNNER_TEMP ('fake-wimlib-' + $env:MATERIAL_ARCH + '.zip')
+          [IO.File]::WriteAllBytes($bad,[byte[]](1,2,3))
+          $refused = Join-Path $env:RUNNER_TEMP ('refused-wimlib-' + $env:MATERIAL_ARCH)
+          $rejected = $false
+          try {
+            ./independent-release/Get-WimlibReleaseMaterials.ps1 -Architecture $env:MATERIAL_ARCH -OutputDirectory $refused -BinaryZip $bad -SourceArchive (Join-Path $target 'licenses/wimlib-1.14.5.tar.gz')
+          } catch { if ($_.Exception.Message -match 'SHA-256 mismatch') { $rejected = $true } else { throw } }
+          if (-not $rejected -or (Test-Path -LiteralPath $refused)) { throw 'Unverified upstream package was published.' }
+          New-Item -ItemType Directory -Path wimlib-materials-evidence | Out-Null
+          Copy-Item -LiteralPath (Join-Path $target 'provenance.json') -Destination wimlib-materials-evidence
+          Write-Host 'PASS: exact upstream binary and source provenance, official notices, no CLI, corrupt ZIP refusal.'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: wimlib-materials-evidence-${{ matrix.arch }}
+          path: wimlib-materials-evidence/
+          if-no-files-found: error
