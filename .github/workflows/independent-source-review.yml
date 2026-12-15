@@ -1,0 +1,50 @@
+name: Independent isolated source review (non-release)
+on:
+  push:
+    branches: [feature/independent-net11-reimplementation]
+    paths:
+      - 'independent/**'
+      - 'independent-launcher/**'
+      - 'independent-release/**'
+      - 'tests/independent-native/**'
+      - '.github/workflows/independent-source-review.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  isolated:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        rid: [win-x86, win-x64, win-arm64]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - name: Inventory exact committed independent source outside checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP "independent-review-${{ matrix.rid }}"
+          ./independent-release/Export-IndependentSourceReview.ps1 -Repository $env:GITHUB_WORKSPACE -Commit $env:GITHUB_SHA -OutputDirectory $root
+          "REVIEW_ROOT=$root" >> $env:GITHUB_ENV
+      - name: Compile all independent projects in isolated snapshot
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $rid = '${{ matrix.rid }}'
+          Push-Location (Join-Path $env:REVIEW_ROOT 'source')
+          try {
+            dotnet publish independent/DismGui.Independent.vbproj -c Release -r $rid --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o (Join-Path $env:REVIEW_ROOT 'gui')
+            dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r $rid --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o (Join-Path $env:REVIEW_ROOT 'launcher')
+            dotnet build tests/independent-native/NativeSmoke.vbproj -c Release -r $rid
+          } finally { Pop-Location }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: independent-source-inventory-${{ matrix.rid }}
+          path: ${{ env.REVIEW_ROOT }}/source-inventory.json
+          if-no-files-found: error
