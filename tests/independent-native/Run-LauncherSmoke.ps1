@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory)][string]$WorkRoot,
     [Parameter(Mandatory)][string]$PreviousGui,
     [Parameter(Mandatory)][string]$NewGui,
-    [Parameter(Mandatory)][string]$WimlibBinaryZip
+    [Parameter(Mandatory)][string]$WimlibBinaryZip,
+    [Parameter(Mandatory)][string]$AlternateDllFolder
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -220,6 +221,43 @@ try {
     Invoke-Launcher $exe @('--status') $true ('^CONFIRMED\|' + $env:TARGET_ARCH + '\|1\.2\.3$')
     . (Join-Path $PSScriptRoot 'Run-HttpsLauncherSmoke.ps1')
     Invoke-HttpsLauncherSmoke -Work $work -KeyFile $keyFile -Initial $initial -Update $update -Wrong $wrong -BadHealth $badHealth
+
+    # Deliberately separate, user-owned portable copy of the exact signed
+    # release ZIP generated and authenticated above. No launcher or journal
+    # is copied, and no update validation setting is changed.
+    $portable = Join-Path $work 'portable-replacement'
+    New-PrivateDirectory $portable
+    [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $update $updateReport.Asset),$portable)
+    $portableExe = Join-Path $portable 'DISM GUI Independent.exe'
+    $portableNative = Join-Path $portable "native/$($env:TARGET_ARCH)"
+    $originalDll = Join-Path $portableNative 'libwim-15.dll'
+    $oldHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $originalDll).Hash
+    $replacement = Join-Path $AlternateDllFolder 'libwim-15.dll'
+    $replacementHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $replacement).Hash
+    if ($oldHash -ceq $replacementHash) { throw 'Portable test needs genuinely different library bytes.' }
+    $exeHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $portableExe).Hash
+    # Only disposable portable test files are replaced. Use all matching
+    # alternate upstream companion DLLs, not the upstream command-line tool.
+    foreach ($entry in @(Get-ChildItem -LiteralPath $portableNative -File -Filter '*.dll')) { [IO.File]::Delete($entry.FullName) }
+    foreach ($entry in @(Get-ChildItem -LiteralPath $AlternateDllFolder -File -Filter '*.dll')) {
+        [IO.File]::Copy($entry.FullName,(Join-Path $portableNative $entry.Name),$false)
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $originalDll).Hash -cne $replacementHash -or (Get-FileHash -Algorithm SHA256 -LiteralPath $portableExe).Hash -cne $exeHash -or (Test-Path -LiteralPath (Join-Path $portable 'state')) -or (Test-Path -LiteralPath (Join-Path $portable 'DISM GUI Launcher.exe'))) { throw 'Portable replacement layout or identity mismatch.' }
+
+    # The very same alternate DLL must still be rejected in an authenticated
+    # installed slot. Only mutate the disposable CI-owned installation.
+    $installedDll = Join-Path $launcherDir "state/versions/$($env:TARGET_ARCH)/1.2.3/native/$($env:TARGET_ARCH)/libwim-15.dll"
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installedDll).Hash -cne $oldHash) { throw 'Installed fixture library differs from signed portable original.' }
+    $originalBytes = [IO.File]::ReadAllBytes($installedDll)
+    try {
+        [IO.File]::WriteAllBytes($installedDll,[IO.File]::ReadAllBytes($replacement))
+        Invoke-Launcher $exe @('--health') $false 'Release payload (length|digest) mismatch'
+    } finally {
+        [IO.File]::WriteAllBytes($installedDll,$originalBytes)
+    }
+    if ((Get-FileHash -Algorithm SHA256 -LiteralPath $installedDll).Hash -cne $oldHash) { throw 'Signed test slot restoration failed.' }
+    Invoke-Launcher $exe @('--health') $true '^HEALTHY\|1\.2\.3\|[0-9]+$'
+    Write-Host 'PASS: authenticated installed slot rejects alternate DLL while separate portable copy permits replacement'
 } finally {
     $publisher.Dispose()
     $outsider.Dispose()

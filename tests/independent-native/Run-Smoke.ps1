@@ -76,9 +76,10 @@ Get-ChildItem -LiteralPath $dll[0].DirectoryName -File -Filter '*.dll' | Copy-It
 $guiExe = Join-Path $guiOut 'DISM GUI Independent.exe'
 if (-not (Test-Path -LiteralPath $guiExe -PathType Leaf)) { throw 'Published GUI executable missing' }
 if (@(Get-ChildItem -LiteralPath $guiOut -Recurse -File -Filter 'wimlib-imagex.exe').Count -ne 0) { throw 'Unwanted runtime CLI dependency' }
-function Read-GuiWorker([string]$imagePath, [string]$internalPath, [bool]$expectSuccess) {
+function Read-GuiWorker([string]$imagePath, [string]$internalPath, [bool]$expectSuccess, [string]$Executable = $guiExe) {
     $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = $guiExe
+    $info.FileName = $Executable
+    $info.WorkingDirectory = Split-Path -Parent $Executable
     $info.UseShellExecute = $false
     $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true
@@ -214,7 +215,32 @@ New-Item -ItemType Directory -Path $previousNative -Force | Out-Null
 Get-ChildItem -LiteralPath $guiNative -File -Filter '*.dll' | Copy-Item -Destination $previousNative
 & (Join-Path $out 'NativeSmoke.exe') --update-launch-test $guiOut $previousGuiOut
 if ($LASTEXITCODE -ne 0) { throw 'Real update startup trial failed' }
-& ./tests/independent-native/Run-LauncherSmoke.ps1 -WorkRoot $work -PreviousGui $previousGuiOut -NewGui $guiOut -WimlibBinaryZip $zip
+# An older, independently pinned ABI-compatible upstream DLL is a real
+# replacement, not just a renamed copy of the distributed 1.14.5 bytes.
+# 1.14.4 is a CI-only input; never include it in production packages.
+$alternatePins = @{
+    x86 = '9F2C938B5CC7770EB2FB9C8E769EAE05506D4CCD4F82A4677371D8877D0F32B1'
+    x64 = '6D99E242BFBC6D36FC987D433D63772180551B7F2D8DE43E9561535A3E2C16D8'
+    arm64 = 'C3F2E88F6F5EAE68EDF7DCEC0350D4290C0954F870F40A3E3FC7CDE7DE52BF45'
+}
+$alternateName = "wimlib-1.14.4-windows-$($env:PACKAGE_ARCH)-bin.zip"
+$alternateZip = Join-Path $work $alternateName
+Invoke-WebRequest -Uri "https://wimlib.net/downloads/$alternateName" -OutFile $alternateZip -TimeoutSec 90
+if ((Get-Item -LiteralPath $alternateZip).Length -gt 8388608 -or (Get-FileHash -Algorithm SHA256 -LiteralPath $alternateZip).Hash -cne $alternatePins[$env:TARGET_ARCH]) {
+    throw 'Official alternate wimlib 1.14.4 ZIP SHA-256 mismatch.'
+}
+$alternateDistribution = Join-Path $work 'alternate-distribution'
+Expand-Archive -LiteralPath $alternateZip -DestinationPath $alternateDistribution
+$alternateDll = @(Get-ChildItem -LiteralPath $alternateDistribution -Recurse -File -Filter 'libwim-15.dll')
+if ($alternateDll.Count -ne 1) { throw 'Expected one alternate upstream DLL.' }
+& ./tests/independent-native/Run-LauncherSmoke.ps1 -WorkRoot $work -PreviousGui $previousGuiOut -NewGui $guiOut -WimlibBinaryZip $zip -AlternateDllFolder $alternateDll[0].DirectoryName
+$portableExe = Join-Path $work 'launcher-smoke/portable-replacement/DISM GUI Independent.exe'
+Invoke-GuiHealth $portableExe $challenge $true
+$portableBefore = (Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash
+$portableActual = Read-GuiWorker $wim '\binary.bin' $true $portableExe
+if ($portableActual -cne '000A0D1AFF800A') { throw 'Portable replacement returned incorrect WIM bytes.' }
+if ((Get-FileHash -Algorithm SHA256 -LiteralPath $wim).Hash -cne $portableBefore) { throw 'Portable replacement changed the WIM.' }
+Write-Host 'PASS: separate portable GUI starts and reads exact real WIM bytes with replaced upstream 1.14.4 DLL; fixture unchanged'
 
 
 # Real measured-DPI layout acceptance and a negative required-DPI test.
