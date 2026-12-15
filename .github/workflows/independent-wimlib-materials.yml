@@ -3,7 +3,9 @@ on:
   push:
     branches: [feature/independent-net11-reimplementation]
     paths:
-      - 'independent-release/Get-WimlibReleaseMaterials.ps1'
+      - 'independent-release/**'
+      - 'independent/WimLibBridge.vb'
+      - 'tests/independent-native/Run-WindowsVmAcceptance.ps1'
       - '.github/workflows/independent-wimlib-materials.yml'
   workflow_dispatch:
 permissions:

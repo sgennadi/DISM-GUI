@@ -341,10 +341,24 @@ function Add-DiscoveredCopyInfFixtures {
     $report.Notes += "Additional CopyINF layouts created: $created; candidates inspected: $attempts"
 }
 
+function Add-Arm64OemFixtures {
+    # Keep the discovery process and its native-command preferences separate.
+    # Expose the reviewed package folders to the scan only after full success.
+    $pending = Join-Path $work 'pending-oem'
+    $discovery = Join-Path $reportPath 'oem'
+    & (Join-Path $PSHOME 'pwsh.exe') -NoProfile -NonInteractive -File (Join-Path $PSScriptRoot 'Find-Arm64OemCopyInf.ps1') -ReportDirectory $discovery -FixtureDirectory $pending
+    if ($LASTEXITCODE -ne 0) { throw 'ARM64 OEM preparation failed. See oem-copyinf-discovery.json.' }
+    $evidence = Get-Content -LiteralPath (Join-Path $discovery 'oem-copyinf-discovery.json') -Raw | ConvertFrom-Json
+    if ($evidence.Commit -cne $env:GITHUB_SHA -or $evidence.Result -cne 'CANDIDATES_FOUND_NOT_SERVICED' -or
+        $evidence.FixtureFolders.Count -ne 3 -or $evidence.ServicingVerified) { throw 'Incomplete OEM handoff.' }
+    [IO.Directory]::Move($pending,(Join-Path $driverRoot 'oem-lenovo'))
+    $report.DriverSources += "Lenovo ARM64 $($evidence.Package) SHA256=$($evidence.ActualSha256)"
+}
+
 function Invoke-RealImage([string]$Source,[int]$Index,[string]$Kind) {
     $caseRoot = Join-Path $testRoot ($Kind.Substring(0,1) + '-' + [Guid]::NewGuid().ToString('N').Substring(0,8))
     New-Item -ItemType Directory -Path $caseRoot | Out-Null
-    $case = [ordered]@{ Kind=$Kind; Index=$Index; SourceSha256=(Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash; Status='RUNNING'; Coverage=@(); OriginalUnchanged=$false; ExitCode=$null }
+    $case = [ordered]@{ Kind=$Kind; Index=$Index; SourceSha256=(Get-FileHash -LiteralPath $Source -Algorithm SHA256).Hash; Status='RUNNING'; Coverage=@(); VerifiedCopyInf=@(); OriginalUnchanged=$false; ExitCode=$null }
     $report.Images += $case
     Save-Report
     try {
@@ -370,6 +384,8 @@ function Invoke-RealImage([string]$Source,[int]$Index,[string]$Kind) {
         if ($case.ExitCode -ne 0 -or -not $case.OriginalUnchanged -or $text -notmatch 'PASS: committed driver verified after remount; original WIM unchanged\.') { throw "Real $Kind integration failed or was not verified." }
         $case.Coverage = @([regex]::Matches($text,'PASS: real scenario (CopyINF|IncludeNeeds|SinglePackage) \|') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique)
         if ($case.Coverage.Count -eq 0) { throw 'No completed driver scenario.' }
+        $case.VerifiedCopyInf = @([regex]::Matches($text,'(?m)^\S+ PASS: real scenario CopyINF \| ([^\r\n]+)\r?$') | ForEach-Object { $_.Groups[1].Value })
+        if ($case.VerifiedCopyInf.Count) { Write-Host "Persisted CopyINF on $Kind ($arch): $($case.VerifiedCopyInf -join ', ')" }
         $report.Coverage = @($report.Coverage + $case.Coverage | Select-Object -Unique)
         $case.Status = 'PASS'
     } catch {
@@ -393,6 +409,11 @@ try {
     # which may already be in a target image or require unavailable dependencies.
     try { Add-VirtioFixtures } catch { $report.Notes += ('Public driver fixture: ' + $_.Exception.Message) }
     try { Add-DiscoveredCopyInfFixtures } catch { $report.Notes += ('Generic CopyINF discovery: ' + $_.Exception.Message) }
+    # OEM companion layouts are already complete. Do not mix them into
+    # the generic discovery/reconstruction pass for host exports.
+    if ($arch -eq 'arm64') {
+        try { Add-Arm64OemFixtures } catch { $report.Notes += ('ARM64 OEM fixture: ' + $_.Exception.Message) }
+    }
     if (@(Get-ChildItem -LiteralPath $driverRoot -Recurse -File -Filter '*.inf').Count -eq 0) { throw 'BLOCKED: no real OEM INF fixtures available.' }
     Save-Report
     $platform = if ($arch -eq 'x64') { 'amd64' } else { 'arm64' }
@@ -479,9 +500,14 @@ try {
     $failed = @($report.Images | Where-Object Status -eq 'FAIL')
     $missing = @(@('SinglePackage','IncludeNeeds','CopyINF') | Where-Object { $_ -notin $report.Coverage })
     if ($missing.Count) { $report.Notes += ('Real signed scenario coverage missing: ' + ($missing -join ', ')) }
+    $missingCopyInf = @('FullWindows','SetupWinPE' | Where-Object {
+        $kind = $_
+        -not @($passed | Where-Object { $_.Kind -eq $kind -and $_.VerifiedCopyInf.Count -gt 0 }).Count
+    })
+    if ($missingCopyInf.Count) { $report.Notes += ('Missing persisted CopyINF on: ' + ($missingCopyInf -join ', ')) }
     if ($failed.Count) { $report.Result = 'FAIL_REAL_SERVICING' }
     elseif ($passed.Count -eq 0) { $report.Result = 'BLOCKED_NO_REAL_TEST_PASSED' }
-    elseif ($missing.Count -or -not @($passed | Where-Object Kind -eq 'FullWindows').Count -or -not @($passed | Where-Object Kind -eq 'SetupWinPE').Count) { $report.Result = 'PARTIAL_REAL_SERVICING' }
+    elseif ($missing.Count -or $missingCopyInf.Count) { $report.Result = 'PARTIAL_REAL_SERVICING' }
     else { $report.Result = 'PASS_REAL_WINDOWS_SERVICING'; $exitCode = 0 }
 } catch {
     $report.Result = 'BLOCKED_OR_FAILED'

@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$ReportDirectory)
+param(
+    [Parameter(Mandatory)][string]$ReportDirectory,
+    [string]$FixtureDirectory
+)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -18,7 +21,7 @@ $report = [ordered]@{
     Commit=$env:GITHUB_SHA; Package=$name; Source=$url
     Reference='https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t14s-gen-6-type-21n1-21n2/21n2/downloads/ds570049-sccm-package-for-windows-11-arm-version-23h2-thinkpad-thinkpad-t14s-gen-6-type-21n1-21n2'
     ExpectedSha256=$pin; ActualSha256=$null; Extractor=$null; ExtractorSha256=$null; InfCount=0; Candidates=@()
-    Result='INCOMPLETE'; Notes=@(); ServicingVerified=$false
+    Result='INCOMPLETE'; Notes=@(); FixtureFolders=@(); ServicingVerified=$false
 }
 function Receive-PinnedFixture([string]$Uri,[string]$Destination,[long]$Minimum,[long]$Limit) {
     $handler = [Net.Http.HttpClientHandler]::new()
@@ -48,6 +51,53 @@ function Receive-PinnedFixture([string]$Uri,[string]$Destination,[long]$Minimum,
             } finally { $bodyStream.Dispose() }
         } finally { $response.Dispose() }
     } finally { $cancel.Dispose(); $client.Dispose() }
+}
+
+# Optional handoff to the offline ARM64 test on this same disposable VM.
+# No driver bytes go to the uploaded report. Select whole signed package
+# folders to preserve relative paths, shared payloads and companion catalogs.
+function Export-Arm64Fixture([string]$Target) {
+    if ($env:TEST_ARCH -ne 'arm64' -or [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64') {
+        throw 'Only the native ARM64 servicing job can prepare driver fixtures.'
+    }
+    $target = [IO.Path]::GetFullPath($Target)
+    if ((Test-Path -LiteralPath $target) -or -not (Test-Path -LiteralPath (Split-Path -Parent $target) -PathType Container)) {
+        throw 'Expected a new private fixture directory.'
+    }
+    # Exact roots from the SHA-256-pinned pack. Never choose a destination
+    # from archive metadata or merge files from different driver families.
+    $sources = [ordered]@{
+        '01-Synaptics' = 'code$GetExtractPath$\Security\N42GF12W\Synaptics'
+        '02-Goodix'    = 'code$GetExtractPath$\Security\N42GF12W\Goodix'
+        '03-ETD'       = 'code$GetExtractPath$\Input\N42G208W'
+    }
+    $reviewed = @{
+        'synaUtilApp_ext.inf' = 'C05D6FA2CC11B9A218D2F66AC1A1C4C70D41522DAE92B96778D3A2AFAE455463'
+        'synaWudfBioUsbUwp.inf' = 'EA153DB920E8F3A15C2413462B1A1A4181B20A1F170DD96F1F5A23CD64E47322'
+        'goodixExtInf_UWP.inf' = 'DA08479F24E1E6ACF5BC793A9176A5040F53C1CE0F7B4BBAF69ABA38FECF107B'
+        'ETD.inf' = '4DBDC694BEA40F51D1550A8BFE1E1177F05A576CA78A32B3E0C3DD4142E10C3E'
+    }
+    foreach ($candidate in $report.Candidates) {
+        $leaf = [IO.Path]::GetFileName($candidate.path)
+        $folder = [IO.Path]::GetDirectoryName($candidate.path)
+        if ($folder -notin $sources.Values -or $reviewed[$leaf] -cne $candidate.sha256) { throw 'Unrecognized CopyINF primary.' }
+        foreach ($ref in $candidate.references) {
+            if (-not $ref.literal -or $ref.matches.Count -ne 1 -or [IO.Path]::GetDirectoryName($ref.matches[0]) -ine $folder) {
+                throw "Missing, ambiguous or non-local companion for $leaf."
+            }
+        }
+        if ($candidate.catalogs.Count -eq 0 -or @($candidate.catalogs | Where-Object signature -ne 'Valid').Count) {
+            throw "Untrusted fixture catalog for $leaf."
+        }
+        $reviewed.Remove($leaf)
+    }
+    if ($reviewed.Count) { throw 'Incomplete set of reviewed ARM64 roots.' }
+    New-Item -ItemType Directory -Path $target | Out-Null
+    foreach ($pair in $sources.GetEnumerator()) {
+        [IO.Directory]::Move((Join-Path $extract $pair.Value),(Join-Path $target $pair.Key))
+        $report.FixtureFolders += $pair.Key
+    }
+    Write-Host 'Prepared ARM64 Synaptics, Goodix and ETD folders for independent INF/CAT and payload checks.'
 }
 
 $exitCode=1
@@ -199,6 +249,7 @@ try {
         }
     }
     $report.Result = if ($report.Candidates.Count) { 'CANDIDATES_FOUND_NOT_SERVICED' } else { 'NO_COPYINF_CANDIDATES' }
+    if ($FixtureDirectory) { Export-Arm64Fixture $FixtureDirectory }
     # Successful discovery is not the real servicing acceptance gate.
     $exitCode=0
 } catch {

@@ -5,6 +5,10 @@ on:
     paths:
       - '.github/workflows/independent-windows-vm-acceptance.yml'
       - 'tests/independent-native/Run-WindowsVmAcceptance.ps1'
+      - 'tests/independent-native/Find-Arm64OemCopyInf.ps1'
+      - 'tests/independent-native/NativeSmoke.vbproj'
+      - 'independent/DismDriverComparison.vb'
+      - 'independent/DismNativeInventory.vb'
       - 'tests/independent-native/DismOfflineDriverTest.vb'
       - 'independent/DismDriverInventory.vb'
       - 'independent/DismInfScan.vb'
