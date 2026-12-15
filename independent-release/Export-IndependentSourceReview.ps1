@@ -42,32 +42,56 @@ foreach ($name in @('independent/DismGui.Independent.vbproj','independent-launch
     if (-not $files.ContainsKey($name)) { throw "Required review entry missing: $name" }
 }
 [IO.Directory]::CreateDirectory($root) | Out-Null
-$archive = Join-Path $root 'scoped-review.zip'
 $source = Join-Path $root 'source'
 $names = @($files.Keys | Sort-Object -CaseSensitive)
-& git -C $repo archive --format=zip "--output=$archive" $Commit -- @names
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$zip = [IO.Compression.ZipFile]::OpenRead($archive)
-$seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $inventory = [Collections.Generic.List[object]]::new()
-try {
-    foreach ($entry in $zip.Entries) {
-        $name = $entry.FullName
-        if ($name.EndsWith('/')) {
-            if ($entry.Length -ne 0 -or ($entry.ExternalAttributes -band 0x400)) { throw 'Unsafe archive directory.' }
-            if (-not @($names | Where-Object { $_.StartsWith($name,[StringComparison]::Ordinal) }).Count) { throw 'Unexpected archive directory.' }
-            continue
-        }
-        if (-not $files.ContainsKey($name) -or -not $seen.Add($name) -or $entry.Length -lt 1 -or $entry.Length -gt 4194304 -or ($entry.ExternalAttributes -band 0x400) -or (($entry.ExternalAttributes -shr 16) -band 0xf000) -notin @(0,0x8000)) { throw "Unexpected archive entry: $name" }
-        $destination = Join-Path $source $name
-        [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
-        [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,$destination,$false)
-        $actual = (& git -C $repo hash-object --no-filters -- $destination).Trim()
-        if ($actual -cne $files[$name]) { throw "Archive content differs from committed blob: $name" }
-        $inventory.Add([ordered]@{path=$name;gitBlob=$actual;bytes=$entry.Length;sha256=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash})
+$git = (Get-Command git.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+foreach ($name in $names) {
+    $sha = $files[$name]
+    $length = [long]((& git -C $repo cat-file -s $sha).Trim())
+    if ($length -lt 1 -or $length -gt 4194304) { throw "Unexpected committed blob size: $name" }
+    $destination = Join-Path $source $name
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination)) | Out-Null
+    # git archive can apply export attributes and line-ending conversions.
+    # cat-file returns raw Git blob bytes; bypass PowerShell text decoding.
+    $info = [Diagnostics.ProcessStartInfo]::new($git)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($arg in @('-C',$repo,'cat-file','blob',$sha)) { $info.ArgumentList.Add($arg) }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Cannot start Git blob reader.' }
+        $started = $true
+        $stderr = $process.StandardError.ReadToEndAsync()
+        $stream = [IO.FileStream]::new($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+        try {
+            $buffer = [byte[]]::new(65536)
+            $remaining = $length
+            $inputStream = $process.StandardOutput.BaseStream
+            while ($remaining -gt 0) {
+                $count = $inputStream.Read($buffer,0,[int][Math]::Min($remaining,[long]$buffer.Length))
+                if ($count -eq 0) { throw "Truncated Git blob: $name" }
+                $stream.Write($buffer,0,$count)
+                $remaining -= $count
+            }
+            if ($inputStream.ReadByte() -ne -1) { throw "Oversized Git blob: $name" }
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        if (-not $process.WaitForExit(30000)) { throw "Git blob reader timeout: $name" }
+        if ($process.ExitCode -ne 0) { throw "Git blob reader failed: $($stderr.GetAwaiter().GetResult())" }
+    } finally {
+        if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }
+        $process.Dispose()
     }
-} finally { $zip.Dispose() }
-if ($seen.Count -ne $files.Count) { throw 'Scoped archive omitted tracked files.' }
+    $actual = (& git -C $repo hash-object --no-filters -- $destination).Trim()
+    if ($actual -cne $sha) { throw "Export content differs from committed blob: $name; expected=$sha; actual=$actual" }
+    $inventory.Add([ordered]@{path=$name;gitBlob=$actual;bytes=$length;sha256=(Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash})
+}
+if ($inventory.Count -ne $files.Count) { throw 'Scoped export omitted tracked files.' }
 $report = [ordered]@{commit=$Commit;purpose='internal isolated source review';legalClearance=$false;sourceDistributionAuthorized=$false;files=@($inventory.ToArray() | Sort-Object {$_.path})}
 [IO.File]::WriteAllText((Join-Path $root 'source-inventory.json'),($report | ConvertTo-Json -Depth 5),[Text.UTF8Encoding]::new($false))
-Write-Host "PASS: exact committed scoped source ($($seen.Count) files); no legal clearance inferred."
+Write-Host "PASS: exact committed scoped source ($($inventory.Count) files); no legal clearance inferred."
