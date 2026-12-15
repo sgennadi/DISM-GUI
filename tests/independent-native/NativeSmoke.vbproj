@@ -30,6 +30,7 @@
     <Compile Include="../../independent/IndependentUpdateManifest.vb" Link="IndependentUpdateManifest.vb" />
     <Compile Include="../../independent/IndependentUpdateArchive.vb" Link="IndependentUpdateArchive.vb" />
     <Compile Include="../../independent/IndependentUpdateState.vb" Link="IndependentUpdateState.vb" />
+    <Compile Include="../../independent/IndependentReleaseStorage.vb" Link="IndependentReleaseStorage.vb" />
     <Compile Include="../../independent/IndependentUpdateSlots.vb" Link="IndependentUpdateSlots.vb" />
     <Compile Include="../../independent/IndependentUpdatePe.vb" Link="IndependentUpdatePe.vb" />
     <Compile Include="../../independent/IndependentUpdateHealth.vb" Link="IndependentUpdateHealth.vb" />

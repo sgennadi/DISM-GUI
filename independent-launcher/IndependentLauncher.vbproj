@@ -22,6 +22,7 @@
     <Compile Include="../independent/IndependentUpdateProof.vb" Link="IndependentUpdateProof.vb" />
     <Compile Include="../independent/IndependentUpdateSlots.vb" Link="IndependentUpdateSlots.vb" />
     <Compile Include="../independent/IndependentUpdateState.vb" Link="IndependentUpdateState.vb" />
+    <Compile Include="../independent/IndependentReleaseStorage.vb" Link="IndependentReleaseStorage.vb" />
     <Compile Include="../independent/IndependentGuiLaunch.vb" Link="IndependentGuiLaunch.vb" />
     <Compile Include="../independent/IndependentUpdateFeed.vb" Link="IndependentUpdateFeed.vb" />
     <AssemblyMetadata Include="IndependentFeedBase" Value="$(IndependentFeedBase)" Condition="'$(IndependentFeedBase)' != ''" />

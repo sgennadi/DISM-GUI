@@ -223,6 +223,9 @@ Namespace IndependentDismGui
                 Dim pending = journal.State.BeginTrial(manifest, runningVersion)
                 previousPayload = IndependentUpdateProof.OpenPayload(Path.GetFullPath(protectedRoot), journal.State, key, cancellation)
                 previousPayload.CheckFileSet(cancellation)
+                ' Admission is under the exclusive activation lock and
+                ' precedes any new staging or proof writes.
+                IndependentReleaseStorage.RequireCapacity(Path.GetFullPath(protectedRoot), journal.State, manifest, cancellation)
                 Dim slots = Path.Combine(Path.GetFullPath(protectedRoot), "versions", pending.Architecture)
                 If Not Directory.Exists(slots) Then Throw New DirectoryNotFoundException("Version storage has not been provisioned.")
                 IndependentUpdateAccess.RequireDirectory(Path.GetDirectoryName(slots))

@@ -15,14 +15,19 @@ Namespace IndependentDismGui
         Public ReadOnly Property Confirmed As Version
         Public ReadOnly Property Pending As Version
         Public ReadOnly Property HighWater As Version
+        ' Nothing is also the conservative migration value for a v1 journal.
+        ' Do not guess the former confirmed version from directory names.
+        Public ReadOnly Property PreviousConfirmed As Version
 
-        Private Sub New(architecture As String, confirmed As Version, pending As Version, highWater As Version)
+        Private Sub New(architecture As String, confirmed As Version, pending As Version, highWater As Version, previousConfirmed As Version)
             If architecture <> "x86" AndAlso architecture <> "x64" AndAlso architecture <> "arm64" Then Throw New SecurityException("Invalid update architecture.")
             If confirmed Is Nothing OrElse highWater Is Nothing OrElse highWater.CompareTo(confirmed) < 0 OrElse (pending IsNot Nothing AndAlso (pending.CompareTo(confirmed) <= 0 OrElse pending.CompareTo(highWater) <> 0)) Then Throw New SecurityException("Inconsistent update journal.")
+            If previousConfirmed IsNot Nothing AndAlso previousConfirmed.CompareTo(confirmed) >= 0 Then Throw New SecurityException("Inconsistent previous confirmed release.")
             Me.Architecture = architecture
             Me.Confirmed = confirmed
             Me.Pending = pending
             Me.HighWater = highWater
+            Me.PreviousConfirmed = previousConfirmed
         End Sub
 
         Friend Shared Function Canonical(value As Version) As Version
@@ -32,7 +37,7 @@ Namespace IndependentDismGui
 
         Friend Shared Function Initial(architecture As String, version As Version) As IndependentUpdateState
             Dim normalized = Canonical(version)
-            Return New IndependentUpdateState(architecture, normalized, Nothing, normalized)
+            Return New IndependentUpdateState(architecture, normalized, Nothing, normalized, Nothing)
         End Function
 
         Private Shared Function ParseVersion(value As String) As Version
@@ -46,7 +51,7 @@ Namespace IndependentDismGui
         End Function
 
         Friend Function Serialize() As Byte()
-            Dim text = String.Join(vbLf, New String() {"DISM-GUI-Independent:1", Architecture, Confirmed.ToString(3), If(Pending Is Nothing, "-", Pending?.ToString(3)), HighWater.ToString(3), ""})
+            Dim text = String.Join(vbLf, New String() {"DISM-GUI-Independent:2", Architecture, Confirmed.ToString(3), If(Pending Is Nothing, "-", Pending.ToString(3)), HighWater.ToString(3), If(PreviousConfirmed Is Nothing, "-", PreviousConfirmed.ToString(3)), ""})
             Return Encoding.ASCII.GetBytes(text)
         End Function
 
@@ -56,23 +61,27 @@ Namespace IndependentDismGui
                 If value <> 10 AndAlso (value < 32 OrElse value > 126) Then Throw New SecurityException("Invalid update journal encoding.")
             Next
             Dim fields = Encoding.ASCII.GetString(bytes).Split(ChrW(10))
-            If fields.Length <> 6 OrElse fields(0) <> "DISM-GUI-Independent:1" OrElse fields(5) <> "" Then Throw New SecurityException("Invalid update journal schema.")
-            Return New IndependentUpdateState(fields(1), ParseVersion(fields(2)), If(fields(3) = "-", Nothing, ParseVersion(fields(3))), ParseVersion(fields(4)))
+            Dim legacy = fields.Length = 6 AndAlso fields(0) = "DISM-GUI-Independent:1" AndAlso fields(5) = ""
+            Dim modern = fields.Length = 7 AndAlso fields(0) = "DISM-GUI-Independent:2" AndAlso fields(6) = ""
+            If Not legacy AndAlso Not modern Then Throw New SecurityException("Invalid update journal schema.")
+            Dim previous As Version = Nothing
+            If modern AndAlso fields(5) <> "-" Then previous = ParseVersion(fields(5))
+            Return New IndependentUpdateState(fields(1), ParseVersion(fields(2)), If(fields(3) = "-", Nothing, ParseVersion(fields(3))), ParseVersion(fields(4)), previous)
         End Function
 
         Friend Function BeginTrial(manifest As IndependentUpdateManifest, runningVersion As Version) As IndependentUpdateState
             If manifest Is Nothing OrElse Pending IsNot Nothing OrElse Not Confirmed.Equals(Canonical(runningVersion)) OrElse manifest.Architecture <> Architecture OrElse manifest.ReleaseVersion.CompareTo(HighWater) <= 0 Then Throw New SecurityException("Stale, concurrent or replayed update transaction.")
-            Return New IndependentUpdateState(Architecture, Confirmed, manifest.ReleaseVersion, manifest.ReleaseVersion)
+            Return New IndependentUpdateState(Architecture, Confirmed, manifest.ReleaseVersion, manifest.ReleaseVersion, PreviousConfirmed)
         End Function
 
         Friend Function ConfirmTrial(expected As Version) As IndependentUpdateState
             If Pending Is Nothing OrElse Not Pending.Equals(Canonical(expected)) Then Throw New SecurityException("Trial version does not match pending activation.")
-            Return New IndependentUpdateState(Architecture, Pending, Nothing, HighWater)
+            Return New IndependentUpdateState(Architecture, Pending, Nothing, HighWater, Confirmed)
         End Function
 
         Friend Function RollbackTrial(expected As Version) As IndependentUpdateState
             If Pending Is Nothing OrElse Not Pending.Equals(Canonical(expected)) Then Throw New SecurityException("Trial version does not match pending activation.")
-            Return New IndependentUpdateState(Architecture, Confirmed, Nothing, HighWater)
+            Return New IndependentUpdateState(Architecture, Confirmed, Nothing, HighWater, PreviousConfirmed)
         End Function
     End Class
 

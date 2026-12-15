@@ -197,6 +197,7 @@ Namespace NativeSmoke
                         confirmed.CheckPayload(CancellationToken.None)
                         confirmedDirectory = confirmed.ReleaseDirectory
                         Require(confirmed.ReleaseVersion.Equals(nextVersion) AndAlso confirmed.Architecture = architecture, "confirmed slot reauthenticated from persisted signed proof")
+                        Require(confirmed.PreviousConfirmed.Equals(current), "real startup activation records previous confirmed release")
                         Dim blocked As Boolean = False
                         Try
                             Using writer As New FileStream(Path.Combine(confirmedDirectory, IndependentUpdateArchive.ExecutableName), FileMode.Open, FileAccess.Write, FileShare.Read)

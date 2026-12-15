@@ -140,6 +140,26 @@ Namespace NativeSmoke
                     Using journal = IndependentUpdateJournal.Open(root)
                         Require(journal.State.Confirmed.Equals(current) AndAlso journal.State.Pending Is Nothing AndAlso journal.State.HighWater.Equals(New Version(1, 3, 0)), "invalid PE rejected before pending activation")
                     End Using
+                    ' Simulate retained/orphan version directories without
+                    ' deleting a failed or currently working signed release.
+                    Dim versionTree = Path.GetDirectoryName(original)
+                    Dim existing = Directory.GetDirectories(versionTree).Length
+                    For i As Integer = existing To IndependentReleaseStorage.MaximumSlotsPerTree - 1
+                        IndependentUpdateAccess.CreatePrivateRoot(Path.Combine(versionTree, "retained-" & i.ToString(Globalization.CultureInfo.InvariantCulture)))
+                    Next
+                    Dim overCapacity = MakeRelease(workspace, publisher, "1.5.0", architecture)
+                    Dim capacityRejected As Boolean = False
+                    Try
+                        Using trial = IndependentUpdateTrial.Prepare(root, overCapacity.Manifest, overCapacity.Archive, current, pinnedKey, CancellationToken.None)
+                        End Using
+                    Catch ex As IOException When ex.Message.Contains("Release storage limit reached", StringComparison.Ordinal)
+                        capacityRejected = True
+                    End Try
+                    Require(capacityRejected AndAlso Directory.GetDirectories(versionTree).Length = IndependentReleaseStorage.MaximumSlotsPerTree AndAlso Not Directory.Exists(Path.Combine(versionTree, "1.5.0")), "release capacity rejects update before staging and preserves every retained slot")
+                    Using journal = IndependentUpdateJournal.Open(root)
+                        Require(journal.State.Confirmed.Equals(current) AndAlso journal.State.HighWater.Equals(New Version(1, 3, 0)) AndAlso journal.State.Pending Is Nothing, "capacity refusal does not change activation history")
+                    End Using
+                    Require(Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(oldExe))) = executableHash, "capacity refusal preserves working release bytes")
                     Using executable = File.OpenRead(Environment.ProcessPath)
                         IndependentUpdatePe.RequireNative(executable, architecture, False, "real smoke apphost")
                         rejected = False
