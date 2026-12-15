@@ -40,13 +40,30 @@ try {
     $stderr.Result | Set-Content -LiteralPath (Join-Path $report 'errors.txt') -Encoding utf8
     Write-Host $stdout.Result
     if ($process.ExitCode -ne 0 -or $stdout.Result -notmatch 'LAYOUT-SUMMARY\|PASS\|failures=0') { throw "Published GUI layout diagnostic failed: $($stderr.Result)" }
-    $rows = @([regex]::Matches($stdout.Result,'(?m)^LAYOUT\|([^|\r\n]+)\|(default|compact)\|dpi=([0-9]+)\|client=[0-9]+x[0-9]+\|controls=[0-9]+\|PASS\r?$'))
-    if ($rows.Count -ne 14 -or @(Get-ChildItem -LiteralPath $report -File -Filter '*.png').Count -ne 14) { throw 'Incomplete layout evidence.' }
-    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($row in $rows) {
-        if (-not $seen.Add($row.Groups[1].Value + '/' + $row.Groups[2].Value)) { throw 'Duplicate layout evidence.' }
-        if ($RequiredDpi -ne 0 -and [int]$row.Groups[3].Value -ne $RequiredDpi) { throw 'LAYOUT-DPI-MISMATCH: report row does not match required physical DPI.' }
+    $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($window in @('main','wim360','tree-compare','directory','mount-manager','driver-inventory','driver-studio')) {
+        foreach ($phase in @('default','compact')) { $null = $expected.Add("$window-$phase.png") }
     }
+    $rows = @([regex]::Matches($stdout.Result,'(?m)^LAYOUT\|([a-z0-9-]+)\|(default|compact)\|dpi=([0-9]+)\|client=([1-9][0-9]*)x([1-9][0-9]*)\|controls=[1-9][0-9]*\|PASS\r?$'))
+    if ($rows.Count -ne $expected.Count -or @(Get-ChildItem -LiteralPath $report -File -Filter '*.png').Count -ne $expected.Count) { throw 'Incomplete layout evidence.' }
+    $snapshots = foreach ($row in $rows) {
+        $file = $row.Groups[1].Value + '-' + $row.Groups[2].Value + '.png'
+        if (-not $expected.Remove($file)) { throw "Duplicate or unexpected layout evidence: $file" }
+        $dpi = [int]$row.Groups[3].Value
+        if ($RequiredDpi -ne 0 -and $dpi -ne $RequiredDpi) { throw 'LAYOUT-DPI-MISMATCH: report row does not match required physical DPI.' }
+        $path = Join-Path $report $file
+        $bitmap = [Drawing.Image]::FromFile($path)
+        try {
+            if ($bitmap.RawFormat.Guid -ne [Drawing.Imaging.ImageFormat]::Png.Guid -or $bitmap.Width -lt [int]$row.Groups[4].Value -or $bitmap.Height -lt [int]$row.Groups[5].Value) { throw "Invalid layout image: $file" }
+            [ordered]@{file=$file; dpi=$dpi; width=$bitmap.Width; height=$bitmap.Height; sha256=(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash}
+        } finally { $bitmap.Dispose() }
+    }
+    if ($expected.Count) { throw 'Missing expected layout snapshots.' }
+    if ((Get-FileHash -LiteralPath $wim -Algorithm SHA256).Hash -ne $before) { throw 'Layout diagnostic modified its WIM fixture.' }
+    [ordered]@{
+        commit=$env:GITHUB_SHA; requiredDpi=$RequiredDpi; guiSha256=(Get-FileHash -LiteralPath $gui -Algorithm SHA256).Hash
+        fixtureSha256=$before; snapshots=@($snapshots)
+    } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $report 'layout-evidence.json') -Encoding utf8
     Write-Host ('PASS: seven real published windows, default and compact viewports; measured DPI=' + (($rows | ForEach-Object { $_.Groups[3].Value } | Sort-Object -Unique) -join ','))
 } finally {
     if ($started -and -not $process.HasExited) { $process.Kill($true); $process.WaitForExit() }

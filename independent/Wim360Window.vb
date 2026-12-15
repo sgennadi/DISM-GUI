@@ -35,7 +35,7 @@ Namespace IndependentDismGui
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            Dim sourceLabel As New Label() With {.Text = source, .Dock = DockStyle.Fill, .AutoSize = False, .AutoEllipsis = True, .Height = 24}
+            Dim sourceLabel As New Label() With {.Text = source, .UseMnemonic = False, .Dock = DockStyle.Fill, .AutoSize = False, .AutoEllipsis = True, .Height = 24}
             layout.Controls.Add(sourceLabel, 0, 0)
             Dim pick As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 4, .RowCount = 2}
             pick.ColumnStyles.Add(New ColumnStyle(SizeType.AutoSize))

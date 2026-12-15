@@ -27,7 +27,7 @@ Namespace IndependentDismGui
         Private filtering As Boolean
         Private visibleCandidates As New HashSet(Of DismInfCandidate)()
         Private stageActive As Boolean
-        Private ReadOnly status As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True}
+        Private ReadOnly status As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True, .UseMnemonic = False}
         Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = False, .VirtualMode = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .MultiSelect = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
         Private result As DismInfScanResult
         Private rows As DismInfCandidate() = Array.Empty(Of DismInfCandidate)()
@@ -52,14 +52,16 @@ Namespace IndependentDismGui
             layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
-            layout.Controls.Add(New Label() With {.Text = mount.ImagePath & " | Index " & mount.ImageIndex & If(mount.Mode = 0, " | Read/write mount", " | Read-only comparison"), .Dock = DockStyle.Fill, .AutoEllipsis = True, .Height = 24}, 0, 0)
+            ' Keep the mount mode and index visible even when the path needs ellipsis.
+            Dim context = "Index " & mount.ImageIndex & If(mount.Mode = 0, " | Read/write mount", " | Read-only comparison")
+            layout.Controls.Add(New Label() With {.Text = context & " | " & mount.ImagePath, .UseMnemonic = False, .Dock = DockStyle.Fill, .AutoEllipsis = True, .Height = 24}, 0, 0)
 
             ' Give the path its own row; action buttons may wrap on narrow
             ' screens instead of squeezing or clipping the source field.
             layout.Controls.Add(folderBox, 0, 1)
             Dim sourceActions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
-            sourceActions.Controls.Add(refreshButton)
             sourceActions.Controls.Add(chooseButton)
+            sourceActions.Controls.Add(refreshButton)
             sourceActions.Controls.Add(cancelOperationButton)
             layout.Controls.Add(sourceActions, 0, 2)
             Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}

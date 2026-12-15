@@ -249,7 +249,16 @@ $layoutReport = Join-Path (Get-Location).Path 'ui-layout-report'
 $layoutText = Get-Content -LiteralPath (Join-Path $layoutReport 'layout.txt') -Raw
 $measured = [regex]::Match($layoutText,'\|dpi=([0-9]+)\|')
 if (-not $measured.Success) { throw 'Missing actual layout DPI.' }
-$wrongDpi = if ([int]$measured.Groups[1].Value -eq 192) { 96 } else { 192 }
+$screens = [regex]::Match($layoutText,'(?m)^LAYOUT-DISPLAYS\|dpi=([0-9,]+)\r?$')
+if (-not $screens.Success) { throw 'Missing native monitor DPI inventory.' }
+$available = @($screens.Groups[1].Value.Split(',') | ForEach-Object { [int]$_ })
+$required = if (192 -in $available) { 192 } else { [int]$measured.Groups[1].Value }
+& ./tests/independent-native/Run-LayoutAcceptance.ps1 -GuiExe $guiExe -FixtureWim $wim -ReportDirectory (Join-Path $layoutReport "required-$required") -RequiredDpi $required
+if ($required -ne 192) { Write-Host 'Actual 200% layout acceptance remains open. No 192-DPI monitor on this VM.' }
+# A second monitor may have a different scale. Reject a genuinely absent DPI.
+$wrongDpi = 192
+while ($wrongDpi -in $available -and $wrongDpi -lt 768) { $wrongDpi++ }
+if ($wrongDpi -in $available) { throw 'No absent DPI available to exercise rejection.' }
 $rejected = $false
 try {
     & ./tests/independent-native/Run-LayoutAcceptance.ps1 -GuiExe $guiExe -FixtureWim $wim -ReportDirectory (Join-Path $work 'wrong-dpi-layout') -RequiredDpi $wrongDpi

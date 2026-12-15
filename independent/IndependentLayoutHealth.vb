@@ -34,11 +34,18 @@ Namespace IndependentDismGui
                     allowed.Inflate(Pixels(3, dpi), Pixels(3, dpi))
                     If child.Width <= 0 OrElse child.Height <= 0 OrElse Not allowed.Contains(child.Bounds) Then failures.Add("Clipped or outside parent: " & caption & " " & child.Bounds.ToString())
                     If TypeOf child Is ButtonBase Then
+                        If DirectCast(child, ButtonBase).UseMnemonic AndAlso child.Text.Contains(" & ", StringComparison.Ordinal) Then failures.Add("Hidden ampersand in button caption: " & caption)
                         Dim preferred = child.GetPreferredSize(Size.Empty)
                         If child.Width + Pixels(4, dpi) < preferred.Width OrElse child.Height + Pixels(4, dpi) < preferred.Height Then failures.Add("Button content smaller than preferred size: " & caption)
                     ElseIf TypeOf child Is ComboBox OrElse TypeOf child Is TextBoxBase Then
                         If child.Width < Pixels(64, dpi) Then failures.Add("Input field too narrow: " & caption)
                     ElseIf TypeOf child Is DataGridView Then
+                        Dim grid = DirectCast(child, DataGridView)
+                        For Each column As DataGridViewColumn In grid.Columns
+                            If Not column.Visible OrElse Not grid.ColumnHeadersVisible Then Continue For
+                            Dim preferred = column.GetPreferredWidth(DataGridViewAutoSizeColumnMode.ColumnHeader, True)
+                            If column.Width < preferred Then failures.Add("Clipped header: " & column.HeaderText & " width=" & column.Width & " required=" & preferred)
+                        Next
                         If child.Width < Pixels(200, dpi) OrElse child.Height < Pixels(64, dpi) Then failures.Add("Grid viewport too small: " & caption)
                     End If
                     ' Native/composite controls own internal children (scrollbars,
@@ -76,8 +83,35 @@ Namespace IndependentDismGui
             writer.Flush()
         End Sub
 
-        Private Shared Sub Exercise(window As Form, name As String, folder As String, writer As TextWriter, failures As List(Of String), requiredDpi As Integer)
-            window.StartPosition = FormStartPosition.CenterScreen
+        ' A 200% display may be secondary. Query a real HWND on each screen
+        ' without altering display configuration, registry or process scaling.
+        Private Shared Function FindDisplay(requiredDpi As Integer, writer As TextWriter) As Screen
+            Dim selected As Screen = Nothing
+            Dim observed As New List(Of String)()
+            For Each display In Screen.AllScreens
+                Dim area = display.WorkingArea
+                If area.Width <= 0 OrElse area.Height <= 0 Then Continue For
+                Using probe As New Form() With {.StartPosition = FormStartPosition.Manual, .ShowInTaskbar = False, .FormBorderStyle = FormBorderStyle.None, .AutoScaleMode = AutoScaleMode.None}
+                    probe.Bounds = New Rectangle(area.Left + area.Width \ 2, area.Top + area.Height \ 2, 8, 8)
+                    Dim dpi = CInt(GetDpiForWindow(probe.Handle))
+                    If Not Screen.FromHandle(probe.Handle).Equals(display) Then Continue For
+                    observed.Add(dpi.ToString(CultureInfo.InvariantCulture))
+                    If dpi = requiredDpi AndAlso selected Is Nothing Then selected = display
+                End Using
+            Next
+            writer.WriteLine("LAYOUT-DISPLAYS|dpi=" & String.Join(",", observed))
+            If requiredDpi <> 0 AndAlso selected Is Nothing Then Throw New IOException("LAYOUT-DPI-MISMATCH: required=" & requiredDpi & "; available=" & String.Join(",", observed))
+            Return selected
+        End Function
+
+        Private Shared Sub Exercise(window As Form, name As String, folder As String, writer As TextWriter, failures As List(Of String), requiredDpi As Integer, display As Screen)
+            If display Is Nothing Then
+                window.StartPosition = FormStartPosition.CenterScreen
+            Else
+                Dim area = display.WorkingArea
+                window.StartPosition = FormStartPosition.Manual
+                window.Location = New Point(area.Left + Math.Max(0, (area.Width - window.Width) \ 2), area.Top + Math.Max(0, (area.Height - window.Height) \ 2))
+            End If
             Dim finished As Boolean = False
             Dim failure As Exception = Nothing
             AddHandler window.Shown, Sub(sender, e)
@@ -121,26 +155,27 @@ Namespace IndependentDismGui
                 Dim mount As New DismMountRecord(Path.Combine(Path.GetDirectoryName(image), "layout-only-not-mounted"), image, 1UI, 1, 0)
                 Dim failures As New List(Of String)()
                 Using writer As New StreamWriter(Console.OpenStandardOutput(), New UTF8Encoding(False), 1024, True)
+                    Dim display = FindDisplay(requiredDpi, writer)
                     Using window As New MainWindow()
-                        Exercise(window, "main", output, writer, failures, requiredDpi)
+                        Exercise(window, "main", output, writer, failures, requiredDpi, display)
                     End Using
                     Using window As New Wim360Window(image, inventory)
-                        Exercise(window, "wim360", output, writer, failures, requiredDpi)
+                        Exercise(window, "wim360", output, writer, failures, requiredDpi, display)
                     End Using
                     Using window As New WimTreeCompareWindow(image, 1, 2)
-                        Exercise(window, "tree-compare", output, writer, failures, requiredDpi)
+                        Exercise(window, "tree-compare", output, writer, failures, requiredDpi, display)
                     End Using
                     Using window As New WimDirectoryWindow(image, 1, False)
-                        Exercise(window, "directory", output, writer, failures, requiredDpi)
+                        Exercise(window, "directory", output, writer, failures, requiredDpi, display)
                     End Using
                     Using window As New DismMountManagerWindow(image, False)
-                        Exercise(window, "mount-manager", output, writer, failures, requiredDpi)
+                        Exercise(window, "mount-manager", output, writer, failures, requiredDpi, display)
                     End Using
                     Using window As New DismDriverInventoryWindow(mount, False)
-                        Exercise(window, "driver-inventory", output, writer, failures, requiredDpi)
+                        Exercise(window, "driver-inventory", output, writer, failures, requiredDpi, display)
                     End Using
                     Using window As New DismInfScanWindow(mount, "")
-                        Exercise(window, "driver-studio", output, writer, failures, requiredDpi)
+                        Exercise(window, "driver-studio", output, writer, failures, requiredDpi, display)
                     End Using
                     writer.WriteLine("LAYOUT-SUMMARY|" & If(failures.Count = 0, "PASS", "FAIL") & "|failures=" & failures.Count.ToString(CultureInfo.InvariantCulture))
                     writer.Flush()

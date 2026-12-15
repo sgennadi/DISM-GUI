@@ -22,8 +22,8 @@ Namespace IndependentDismGui
         Private ReadOnly mountButton As New Button() With {.Text = "Mount", .AutoSize = True}
         Private ReadOnly refreshButton As New Button() With {.Text = "Refresh", .AutoSize = True}
         Private ReadOnly saveButton As New Button() With {.Text = "Commit", .AutoSize = True}
-        Private ReadOnly unmountButton As New Button() With {.Text = "Commit & unmount", .AutoSize = True}
-        Private ReadOnly discardButton As New Button() With {.Text = "Unmount", .AutoSize = True}
+        Private ReadOnly unmountButton As New Button() With {.Text = "Commit & unmount", .UseMnemonic = False, .AutoSize = True}
+        Private ReadOnly discardButton As New Button() With {.Text = "Unmount", .UseMnemonic = False, .AutoSize = True}
         Private ReadOnly remountButton As New Button() With {.Text = "Remount", .AutoSize = True}
         Private ReadOnly driversButton As New Button() With {.Text = "Drivers", .AutoSize = True}
         Private ReadOnly cleanupButton As New Button() With {.Text = "Cleanup invalid mounts", .AutoSize = True}
