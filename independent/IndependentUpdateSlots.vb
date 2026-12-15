@@ -3,6 +3,7 @@ Imports System
 Imports System.Collections.Generic
 Imports System.IO
 Imports System.IO.Compression
+Imports System.Linq
 Imports System.Security
 Imports System.Security.Cryptography
 Imports System.Threading
@@ -173,6 +174,46 @@ Namespace IndependentDismGui
             RequireTree(root, expected, cancellation)
         End Sub
 
+        ' Internal retirement only: the caller holds the activation lock and
+        ' has excluded the current and previous confirmed identities. Delete
+        ' only the exact previously authenticated ZIP members, never recurse.
+        Friend Sub RemoveVerifiedTree(cancellation As CancellationToken)
+            CheckFileSet(cancellation)
+            Dim files = expected.Where(Function(pair) Not pair.Value).Select(Function(pair) Path.Combine(root, pair.Key.Replace("/"c, Path.DirectorySeparatorChar))).ToArray()
+            Dim folders = expected.Where(Function(pair) pair.Value).Select(Function(pair) Path.Combine(root, pair.Key.Replace("/"c, Path.DirectorySeparatorChar))).OrderByDescending(Function(full) full.Length).ToArray()
+            cancellation.ThrowIfCancellationRequested()
+            Dispose()
+            RequireTree(root, expected, cancellation)
+            ' Preflight exclusive access to every file before removing any.
+            ' Existing foreign readers therefore defer retirement intact.
+            Dim exclusive As New List(Of FileStream)()
+            Try
+                For Each full In files
+                    cancellation.ThrowIfCancellationRequested()
+                    IndependentUpdateAccess.RequireFile(full)
+                    exclusive.Add(New FileStream(full, FileMode.Open, FileAccess.Read, FileShare.None))
+                Next
+            Finally
+                For Each handle In exclusive
+                    handle.Dispose()
+                Next
+            End Try
+            RequireTree(root, expected, cancellation)
+            cancellation.ThrowIfCancellationRequested()
+            ' No cancellation mid-delete; an OS or process interruption
+            ' still leaves only obsolete data, with its proof retained.
+            For Each full In files
+                IndependentUpdateAccess.RequireFile(full)
+                File.Delete(full)
+            Next
+            For Each full In folders
+                IndependentUpdateAccess.RequireDirectory(full)
+                Directory.Delete(full, False)
+            Next
+            IndependentUpdateAccess.RequireDirectory(root)
+            Directory.Delete(root, False)
+        End Sub
+
         Public Sub Dispose() Implements IDisposable.Dispose
             If closed Then Return
             closed = True
@@ -225,6 +266,7 @@ Namespace IndependentDismGui
                 previousPayload.CheckFileSet(cancellation)
                 ' Admission is under the exclusive activation lock and
                 ' precedes any new staging or proof writes.
+                IndependentReleaseStorage.RetireObsolete(Path.GetFullPath(protectedRoot), journal, key, cancellation)
                 IndependentReleaseStorage.RequireCapacity(Path.GetFullPath(protectedRoot), journal.State, manifest, cancellation)
                 Dim slots = Path.Combine(Path.GetFullPath(protectedRoot), "versions", pending.Architecture)
                 If Not Directory.Exists(slots) Then Throw New DirectoryNotFoundException("Version storage has not been provisioned.")

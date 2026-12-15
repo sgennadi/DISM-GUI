@@ -32,6 +32,72 @@ Namespace NativeSmoke
             Return (archivePath, IndependentUpdateManifest.VerifyConfirmed(manifest, publisher.SignData(manifest, HashAlgorithmName.SHA256, RSASignaturePadding.Pss), publisher.ExportSubjectPublicKeyInfo(), Global.System.Version.Parse(version), architecture))
         End Function
 
+        ' Structural fixture transitions only; normal activation still uses
+        ' the separate real GUI startup health tests.
+        Private Sub RetentionRegression(workspace As String, architecture As String, publisher As RSA)
+            Dim root = Path.Combine(workspace, "retention-install")
+            Dim key = publisher.ExportSubjectPublicKeyInfo()
+            Dim baseline = MakeRelease(workspace, publisher, "2.0.0", architecture)
+            IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, baseline.Manifest.ReleaseVersion, architecture, key, CancellationToken.None, structuralFixtureOnly:=True)
+            Dim versions = Path.Combine(root, "versions", architecture)
+            Dim proofs = Path.Combine(root, "proofs", architecture)
+            Dim current = baseline.Manifest.ReleaseVersion
+            ' Provision complete signed pairs directly to exercise retention
+            ' with multiple journal transitions, not fake application health.
+            For Each version In New String() {"2.1.0", "2.2.0", "2.3.0", "2.4.0"}
+                Dim release = MakeRelease(workspace, publisher, version, architecture)
+                Using journal = IndependentUpdateJournal.Open(root)
+                    Using staging = IndependentUpdateArchive.Stage(release.Manifest, release.Archive, versions, CancellationToken.None)
+                        Directory.Move(staging.StagingDirectory, Path.Combine(versions, version))
+                    End Using
+                    IndependentUpdateProof.Save(root, release.Manifest, release.Archive, CancellationToken.None)
+                    journal.BeginTrial(release.Manifest, current)
+                    If version = "2.4.0" Then
+                        journal.RollbackTrial(release.Manifest.ReleaseVersion)
+                    Else
+                        journal.ConfirmTrial(release.Manifest.ReleaseVersion)
+                        current = release.Manifest.ReleaseVersion
+                    End If
+                End Using
+            Next
+            Dim old = Path.Combine(versions, "2.0.0")
+            Dim bad = Path.Combine(versions, "2.1.0")
+            Dim marker = Path.Combine(bad, "unexpected.txt")
+            File.WriteAllText(marker, "keep")
+            Dim orphan = Path.Combine(versions, "1.9.0")
+            IndependentUpdateAccess.CreatePrivateRoot(orphan)
+            Dim interrupted = Path.Combine(proofs, "1.8.0")
+            IndependentUpdateAccess.CreatePrivateRoot(interrupted)
+            Dim nextRelease = MakeRelease(workspace, publisher, "2.5.0", architecture)
+            Using trial = IndependentUpdateTrial.Prepare(root, nextRelease.Manifest, nextRelease.Archive, current, key, CancellationToken.None)
+                Require(Not Directory.Exists(old) AndAlso Not Directory.Exists(Path.Combine(proofs, "2.0.0")), "authenticated obsolete pair retired before staging")
+                Require(File.Exists(marker) AndAlso Directory.Exists(Path.Combine(proofs, "2.1.0")), "damaged old slot and its proof preserved")
+                Require(Directory.Exists(orphan) AndAlso Directory.Exists(interrupted), "unknown and interrupted retirement remnants preserved")
+                For Each version In New String() {"2.2.0", "2.3.0", "2.4.0"}
+                    Require(Directory.Exists(Path.Combine(versions, version)) AndAlso Directory.Exists(Path.Combine(proofs, version)), "retention preserves previous/current/newer failed pair " & version)
+                Next
+            End Using
+            Using journal = IndependentUpdateJournal.Open(root)
+                Require(journal.State.Confirmed.Equals(current) AndAlso journal.State.PreviousConfirmed.Equals(New Version(2, 2, 0)) AndAlso journal.State.HighWater.Equals(New Version(2, 5, 0)) AndAlso journal.State.Pending Is Nothing, "retirement and rollback preserve confirmed history and replay floor")
+            End Using
+            Using confirmed = IndependentConfirmedRelease.Open(root, key, CancellationToken.None)
+                confirmed.CheckPayload(CancellationToken.None)
+            End Using
+            ' A damaged previous proof must prevent pruning even when another
+            ' old pair becomes valid again. No automatic reset or repair.
+            File.Delete(marker)
+            Dim previousSignature = Path.Combine(proofs, "2.2.0", "release.sig")
+            Dim originalSignature = File.ReadAllBytes(previousSignature)
+            Dim damaged = CType(originalSignature.Clone(), Byte())
+            damaged(0) = CByte(damaged(0) Xor 1)
+            File.WriteAllBytes(previousSignature, damaged)
+            Using journal = IndependentUpdateJournal.Open(root)
+                IndependentReleaseStorage.RetireObsolete(root, journal, key, CancellationToken.None)
+                Require(Directory.Exists(bad) AndAlso Directory.Exists(Path.Combine(proofs, "2.1.0")), "damaged previous proof disables retirement")
+            End Using
+            File.WriteAllBytes(previousSignature, originalSignature)
+        End Sub
+
         Public Sub Run()
             Dim workspace = Path.Combine(Path.GetTempPath(), "update-slots-" & Guid.NewGuid().ToString("N"))
             IndependentUpdateAccess.CreatePrivateRoot(workspace)
@@ -43,6 +109,7 @@ Namespace NativeSmoke
             Dim current As New Version(1, 0, 0)
             Try
                 Using publisher = RSA.Create(3072)
+                    RetentionRegression(workspace, architecture, publisher)
                     Dim pinnedKey = publisher.ExportSubjectPublicKeyInfo()
                     Dim baseline = MakeRelease(workspace, publisher, "1.0.0", architecture)
                     IndependentUpdateBootstrap.ProvisionNew(root, baseline.Manifest, baseline.Archive, current, architecture, pinnedKey, CancellationToken.None, structuralFixtureOnly:=True)
