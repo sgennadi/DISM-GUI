@@ -17,67 +17,132 @@ $pin = 'E9F67AB06D866CCAD6670412E9686C3841143E399B65AD2188534D9DDAD728CA'
 $report = [ordered]@{
     Commit=$env:GITHUB_SHA; Package=$name; Source=$url
     Reference='https://pcsupport.lenovo.com/us/en/products/laptops-and-netbooks/thinkpad-t-series-laptops/thinkpad-t14s-gen-6-type-21n1-21n2/21n2/downloads/ds570049-sccm-package-for-windows-11-arm-version-23h2-thinkpad-thinkpad-t14s-gen-6-type-21n1-21n2'
-    ExpectedSha256=$pin; ActualSha256=$null; InfCount=0; Candidates=@()
+    ExpectedSha256=$pin; ActualSha256=$null; Extractor=$null; ExtractorSha256=$null; InfCount=0; Candidates=@()
     Result='INCOMPLETE'; Notes=@(); ServicingVerified=$false
 }
-$exitCode=1
-try {
-    if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($work)).AvailableFreeSpace -lt 8GB) { throw 'Insufficient disposable workspace capacity.' }
-    $archive = Join-Path $work $name
+function Receive-PinnedFixture([string]$Uri,[string]$Destination,[long]$Minimum,[long]$Limit) {
     $handler = [Net.Http.HttpClientHandler]::new()
     $handler.AllowAutoRedirect = $false
     $client = [Net.Http.HttpClient]::new($handler,$true)
     $cancel = [Threading.CancellationTokenSource]::new([TimeSpan]::FromMinutes(12))
     try {
-        $response = $client.GetAsync($url,[Net.Http.HttpCompletionOption]::ResponseHeadersRead,$cancel.Token).GetAwaiter().GetResult()
+        $response = $client.GetAsync($Uri,[Net.Http.HttpCompletionOption]::ResponseHeadersRead,$cancel.Token).GetAwaiter().GetResult()
         try {
-            if ([int]$response.StatusCode -ne 200) { throw "OEM download HTTP status $([int]$response.StatusCode); redirect not followed." }
+            if ([int]$response.StatusCode -ne 200) { throw "Fixture download HTTP status $([int]$response.StatusCode); redirect not followed." }
             $length = $response.Content.Headers.ContentLength
-            if ($null -ne $length -and ($length -lt 65536 -or $length -gt 1GB)) { throw 'Unexpected OEM download size.' }
+            if ($null -ne $length -and ($length -lt $Minimum -or $length -gt $Limit)) { throw 'Unexpected Fixture download size.' }
             $bodyStream = $response.Content.ReadAsStreamAsync($cancel.Token).GetAwaiter().GetResult()
             try {
-                $output = [IO.FileStream]::new($archive,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                $output = [IO.FileStream]::new($Destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
                 try {
                     $buffer = [byte[]]::new(1048576)
                     $total = 0L
                     while (($count = $bodyStream.ReadAsync($buffer,0,$buffer.Length,$cancel.Token).GetAwaiter().GetResult()) -gt 0) {
                         $total += $count
-                        if ($total -gt 1GB) { throw 'OEM download exceeds limit.' }
+                        if ($total -gt $Limit) { throw 'Fixture download exceeds limit.' }
                         $output.Write($buffer,0,$count)
                     }
-                    if ($total -lt 65536 -or ($null -ne $length -and $total -ne $length)) { throw 'Incomplete OEM download.' }
+                    if ($total -lt $Minimum -or ($null -ne $length -and $total -ne $length)) { throw 'Incomplete Fixture download.' }
                     $output.Flush($true)
                 } finally { $output.Dispose() }
             } finally { $bodyStream.Dispose() }
         } finally { $response.Dispose() }
     } finally { $cancel.Dispose(); $client.Dispose() }
+}
+
+$exitCode=1
+try {
+    if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($work)).AvailableFreeSpace -lt 8GB) { throw 'Insufficient disposable workspace capacity.' }
+    $archive = Join-Path $work $name
+    Receive-PinnedFixture $url $archive 65536 1GB
     $report.ActualSha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
     if ($report.ActualSha256 -cne $pin) { throw 'Published Lenovo SHA-256 mismatch.' }
     $sevenZip = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
-    if (-not (Test-Path -LiteralPath $sevenZip -PathType Leaf)) { throw 'Hosted archive reader unavailable; no installer fallback.' }
-    # Require a readable embedded 7z payload. Never run a self-extractor.
-    $listing = @(& $sevenZip l -t7z -slt -ba $archive)
     $entries = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $expectedSizes = [Collections.Generic.Dictionary[string,long]]::new([StringComparer]::OrdinalIgnoreCase)
     $expanded = 0L
-    foreach ($line in $listing) {
-        if ($line -match '^(Symbolic Link|Hard Link|Alternate Stream) = .+') { throw 'Linked or alternate-stream archive entry refused.' }
-        if ($line -match '^Path = (.+)$') {
-            $relative = $Matches[1].Replace('/','\')
-            if ([IO.Path]::IsPathRooted($relative) -or $relative.Contains(':') -or $relative -match '[\x00-\x1f]' -or $relative.Length -gt 220) { throw 'Unsafe OEM archive path.' }
-            foreach ($part in $relative.Split('\')) {
-                if (-not $part -or $part -in '.','..' -or $part.EndsWith('.') -or $part.EndsWith(' ') -or $part.Split('.')[0] -imatch '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') { throw 'Unsafe OEM archive path segment.' }
+    $format = $null
+    $listing = @()
+    # Probe recognized data-container formats only, never PE resources
+    # or execution of the OEM installer. A successful listing must contain
+    # actual INF and CAT entries, not just an unrelated PE overlay.
+    if (Test-Path -LiteralPath $sevenZip -PathType Leaf) {
+        foreach ($kind in @('7z','zip','cab','nsis')) {
+            $PSNativeCommandUseErrorActionPreference = $false
+            try {
+                $probe = @(& $sevenZip l "-t$kind" -slt -ba $archive 2> (Join-Path $work "probe-$kind.txt"))
+                $code = $LASTEXITCODE
+            } finally { $PSNativeCommandUseErrorActionPreference = $true }
+            if ($code -eq 0 -and @($probe -match '^Path = .+\.inf$').Count -gt 0 -and @($probe -match '^Path = .+\.cat$').Count -gt 0) {
+                $format = $kind
+                $listing = $probe
+                break
             }
-            if (-not $entries.Add($relative) -or $entries.Count -gt 20000) { throw 'Aliased or oversized OEM archive layout.' }
-        }
-        if ($line -match '^Size = ([0-9]+)$') {
-            $expanded += [long]$Matches[1]
-            if ($expanded -gt 4GB) { throw 'OEM archive expanded byte limit exceeded.' }
+            $report.Notes += "7-Zip probe $kind did not expose INF/CAT data (exit $code)."
         }
     }
-    if ($entries.Count -eq 0 -or $expanded -eq 0) { throw 'No bounded embedded archive listing; no installer fallback.' }
+    function Add-ListedPath([string]$Relative) {
+        $relative = $Relative.Replace('/','\')
+        if ([IO.Path]::IsPathRooted($relative) -or $relative -match '[<>:"|?*\x00-\x1f]' -or $relative.Length -gt 220) { throw 'Unsafe OEM archive path.' }
+        foreach ($part in $relative.Split('\')) {
+            if (-not $part -or $part -in '.','..' -or $part.EndsWith('.') -or $part.EndsWith(' ') -or $part.StartsWith(' ') -or $part.Split('.')[0] -imatch '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$') { throw 'Unsafe OEM archive path segment.' }
+        }
+        if (-not $entries.Add($relative) -or $entries.Count -gt 20000) { throw 'Aliased or oversized OEM archive layout.' }
+        return $relative
+    }
+    $inno = $null
+    if ($null -ne $format) {
+        $report.Extractor = "7-Zip/$format"
+        foreach ($line in $listing) {
+            if ($line -match '^(Symbolic Link|Hard Link|Alternate Stream) = .+') { throw 'Linked or alternate-stream archive entry refused.' }
+            if ($line -match '^Path = (.+)$') {
+                $null = Add-ListedPath $Matches[1]
+            }
+            if ($line -match '^Size = ([0-9]+)$') {
+                $expanded += [long]$Matches[1]
+                if ($expanded -gt 4GB) { throw 'OEM archive expanded byte limit exceeded.' }
+            }
+        }
+    } else {
+        # The original 7z-only probe failed for this exact Lenovo package.
+        # Use the upstream innoextract 1.9 ZIP, pinned to the SHA-256 published
+        # in constexpr.org/innoextract/files/innoextract-1.9/SHA256SUMS.
+        # This helper is fixture-only and is not shipped with DISM GUI.
+        $toolZip = Join-Path $work 'innoextract-1.9-windows.zip'
+        $toolUri = 'https://constexpr.org/innoextract/files/innoextract-1.9/innoextract-1.9-windows.zip'
+        $toolPin = '6989342C9B026A00A72A38F23B62A8E6A22CC5DE69805CF47D68AC2FEC993065'
+        Receive-PinnedFixture $toolUri $toolZip 520705 520705
+        $report.ExtractorSha256 = (Get-FileHash -LiteralPath $toolZip -Algorithm SHA256).Hash
+        if ($report.ExtractorSha256 -cne $toolPin) { throw 'Published innoextract SHA-256 mismatch.' }
+        $toolRoot = Join-Path $work 'innoextract'
+        Expand-Archive -LiteralPath $toolZip -DestinationPath $toolRoot
+        $tools = @(Get-ChildItem -LiteralPath $toolRoot -Recurse -File -Filter 'innoextract.exe')
+        if ($tools.Count -ne 1 -or ($tools[0].Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Unexpected pinned innoextract layout.' }
+        $inno = $tools[0].FullName
+        $report.Extractor = 'innoextract/1.9'
+        # Silent list-sizes format: decimal uncompressed size, space, path.
+        # Reject unknown installer versions, instead of guessing their layout.
+        $listing = @(& $inno --silent --no-extract-unknown --no-gog-galaxy --list-sizes -- $archive)
+        foreach ($line in $listing) {
+            if ($line -notmatch '^\s*([0-9]+) (.+)$') { throw 'Unrecognized innoextract listing format.' }
+            $length = [long]$Matches[1]
+            $relative = Add-ListedPath $Matches[2]
+            $expectedSizes.Add($relative,$length)
+            $expanded += $length
+            if ($expanded -gt 4GB) { throw 'OEM archive expanded byte limit exceeded.' }
+        }
+        if (@($entries | Where-Object { $_ -match '\.inf$' }).Count -eq 0 -or @($entries | Where-Object { $_ -match '\.cat$' }).Count -eq 0) { throw 'Inno Setup payload does not expose INF/CAT data.' }
+    }
+    if ($entries.Count -eq 0 -or $expanded -eq 0) { throw 'No bounded archive listing; no installer fallback.' }
     $extract = Join-Path $work 'extract'
     New-Item -ItemType Directory -Path $extract | Out-Null
-    & $sevenZip x -t7z -y "-o$extract" $archive | Out-Host
+    if ($null -ne $format) {
+        & $sevenZip x "-t$format" -y "-o$extract" $archive | Out-Host
+    } else {
+        # --test makes checksum failures fatal during extraction.
+        & $inno --silent --no-extract-unknown --no-gog-galaxy --extract --test --output-dir $extract -- $archive | Out-Host
+    }
+    Write-Host "Read-only OEM extraction: $($report.Extractor), listed entries=$($entries.Count)"
     $folders = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
     $folders.Push([IO.DirectoryInfo]::new($extract))
     $infs = [Collections.Generic.List[IO.FileInfo]]::new()
@@ -92,12 +157,17 @@ try {
             if ($bytes -gt 4GB) { throw 'Extracted byte limit exceeded.' }
             $relative = [IO.Path]::GetRelativePath($extract,$item.FullName)
             if (-not $entries.Contains($relative)) { throw 'Unlisted extracted file.' }
+            if ($null -ne $inno) {
+                if (-not $expectedSizes.ContainsKey($relative) -or $expectedSizes[$relative] -ne $item.Length) { throw 'Extracted Inno Setup entry size mismatch.' }
+                $null = $expectedSizes.Remove($relative)
+            }
             if ($item.Extension -ieq '.inf') {
                 if ($item.Length -gt 4MB -or $infs.Count -ge 4096) { throw 'INF inventory limit exceeded.' }
                 $infs.Add($item)
             }
         }
     }
+    if ($null -ne $inno -and $expectedSizes.Count -ne 0) { throw 'Listed Inno Setup files were omitted.' }
     $report.InfCount = $infs.Count
     if ($infs.Count -eq 0) { throw 'No actual INF files in extracted OEM pack.' }
     $byName = @{}
