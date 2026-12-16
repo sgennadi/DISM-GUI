@@ -314,5 +314,22 @@ if ($required -ne 192 -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIR
         $absent = [regex]::Match($message,'LAYOUT-DPI-MISMATCH: required=192; available=([0-9,]*)')
         if (-not $absent.Success -or ('192' -in $absent.Groups[1].Value.Split(','))) { throw }
         Write-Host ('Actual 200% layout remains open; Windows reported available DPI=' + $absent.Groups[1].Value)
+        $probeEvidence = Join-Path $probeDir 'display-discovery.json'
+        if (Test-Path -LiteralPath $probeEvidence -PathType Leaf) {
+            $display = Get-Content -LiteralPath $probeEvidence -Raw | ConvertFrom-Json
+            if ($display.commit -cne $env:GITHUB_SHA) { throw 'Display probe commit mismatch.' }
+            $fallbackDpi = [int]$display.requestedDpi
+            if ($fallbackDpi -in @(168,144,120)) {
+                $fallbackPath = Join-Path $layoutReport "required-$fallbackDpi-after-settings"
+                try {
+                    & ./tests/independent-native/Run-LayoutAcceptance.ps1 -GuiExe $guiExe -FixtureWim $wim -ReportDirectory $fallbackPath -RequiredDpi $fallbackDpi
+                    Write-Host "PASS: additional measured $fallbackDpi DPI layout; actual 192 DPI remains unverified."
+                } catch {
+                    $missing = [regex]::Match($_.Exception.Message,"LAYOUT-DPI-MISMATCH: required=$fallbackDpi; available=([0-9,]*)")
+                    if (-not $missing.Success -or ([string]$fallbackDpi -in $missing.Groups[1].Value.Split(','))) { throw }
+                    Write-Host "Requested fallback DPI unavailable; Windows reported available DPI=$($missing.Groups[1].Value)"
+                }
+            }
+        }
     }
 }

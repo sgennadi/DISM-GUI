@@ -88,7 +88,7 @@ $state = [ordered]@{
     screens=@([Windows.Forms.Screen]::AllScreens | ForEach-Object {
         @{primary=$_.Primary; width=$_.Bounds.Width; height=$_.Bounds.Height; workingWidth=$_.WorkingArea.Width; workingHeight=$_.WorkingArea.Height}
     })
-    settingsWindow=$false; controls=@(); options=@(); result='NOT_AVAILABLE'; error=$null
+    settingsWindow=$false; controls=@(); options=@(); requestedDpi=0; result='NOT_AVAILABLE'; error=$null
 }
 try {
     Start-Process 'ms-settings:display'
@@ -102,7 +102,9 @@ try {
     $state.settingsWindow = $true
     Start-Sleep -Seconds 3
     $state.controls = @(foreach ($element in $window.FindAll($desc,$all)) {
-        try { Describe $element } catch {}
+        try {
+            if ($element.Current.AutomationId -match '^SystemSettings_Display_' -or $element.Current.Name -in @('Scale','Display resolution','Scale & layout')) { Describe $element }
+        } catch {}
     })
     $scale = Read-Options $window 'Scale' @('^200\s*%(\s*\(Recommended\))?$') ([bool]$Attempt200)
     $state.options += $scale
@@ -136,9 +138,25 @@ try {
     } elseif (-not $Attempt200) {
         $state.options += Read-Options $window 'Resolution' @() $false
     }
+    # Hosted virtual screens may offer only up to 175%. Exercise the
+    # highest standard option independently, without claiming a 200% pass.
+    if ($Attempt200 -and -not $scale.selected -and $null -ne $window) {
+        $scale = Read-Options $window 'Scale' @(
+            '^175\s*%(\s*\(Recommended\))?$',
+            '^150\s*%(\s*\(Recommended\))?$',
+            '^125\s*%(\s*\(Recommended\))?$'
+        ) $true
+        $state.options += $scale
+    }
+    if ($scale.selected -match '^(200|175|150|125)\s*%') {
+        $state.requestedDpi = [int]([int]$Matches[1] * 96 / 100)
+        Start-Sleep -Seconds 3
+    }
     # Selecting the option never constitutes DPI acceptance. The separate
-    # published GUI must still report native GetDpiForWindow=192 on all renders.
-    $state.result = if ($scale.selected) { 'SCALE_REQUESTED' } else { 'SETTINGS_DISCOVERED' }
+    # published GUI must independently measure the requested monitor DPI.
+    $state.result = if ($state.requestedDpi -eq 192) { 'SCALE_200_REQUESTED' }
+        elseif ($state.requestedDpi -gt 0) { 'FALLBACK_SCALE_REQUESTED' }
+        else { 'SETTINGS_DISCOVERED' }
 } catch { $state.error = $_.Exception.Message }
 finally {
     $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $report 'display-discovery.json') -Encoding UTF8
