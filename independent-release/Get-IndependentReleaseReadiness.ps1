@@ -23,7 +23,7 @@ function Get-GitHubJson([string]$Path) {
 $null = Get-GitHubJson "/commits/$Commit"
 $required = @(
     @{File='independent-net11.yml';Name='Independent build';Jobs=@('^independent \(win-x86\)$','^independent \(win-x64\)$','^independent \(win-arm64\)$','^bundle$')},
-    @{File='independent-native-smoke.yml';Name='Native Windows smoke and update';Jobs=@('^native \(win-x86,','^native \(win-x64,','^native \(win-arm64,')},
+    @{File='independent-native-smoke.yml';Name='Native Windows smoke, update and mandatory measured 192 DPI';RequiredStep='Require exact 192 DPI evidence';Jobs=@('^native \(win-x86,','^native \(win-x64,','^native \(win-arm64,')},
     @{File='independent-source-review.yml';Name='Isolated source build';Jobs=@('^isolated \(win-x86\)$','^isolated \(win-x64\)$','^isolated \(win-arm64\)$')},
     @{File='independent-wimlib-materials.yml';Name='Upstream wimlib materials';Jobs=@('^materials \(x86\)$','^materials \(x64\)$','^materials \(arm64\)$')},
     @{File='independent-windows-vm-acceptance.yml';Name='Real signed offline servicing';Jobs=@('^servicing \(windows-2025, x64\)$','^servicing \(windows-11-arm, arm64\)$')}
@@ -48,7 +48,12 @@ foreach ($gate in $required) {
                 $pass = $run.conclusion -eq 'success'
                 foreach ($pattern in $gate.Jobs) {
                     $matchesFound = @($jobs | Where-Object { $_.name -cmatch $pattern })
-                    if ($matchesFound.Count -ne 1 -or $matchesFound[0].status -ne 'completed' -or $matchesFound[0].conclusion -ne 'success') { $pass = $false }
+                    if ($matchesFound.Count -ne 1 -or $matchesFound[0].status -ne 'completed' -or $matchesFound[0].conclusion -ne 'success') {
+                        $pass = $false
+                    } elseif ($gate.ContainsKey('RequiredStep')) {
+                        $step = @($matchesFound[0].steps | Where-Object { $_.name -ceq $gate.RequiredStep })
+                        if ($step.Count -ne 1 -or $step[0].status -ne 'completed' -or $step[0].conclusion -ne 'success') { $pass = $false }
+                    }
                 }
                 $row.status = if ($pass) { 'PASS' } else { 'NOT_PASSED' }
                 $row.detail = $run.conclusion
@@ -63,7 +68,7 @@ foreach ($gate in $required) {
 }
 $automatedPassed = @($results.ToArray() | Where-Object { $_.status -ne 'PASS' }).Count -eq 0
 $external = @(
-    [ordered]@{gate='Actual 192 DPI acceptance';status='REQUIRES_REVIEW';detail='Fourteen real windows measured at 192 DPI; review the exact release candidate evidence.'},
+    [ordered]@{gate='Physical 4K display';status='NOT_VERIFIED';detail='Mandatory measured 192 DPI is now in the native CI gate; hosted virtual resolution does not verify physical 4K hardware.'},
     [ordered]@{gate='Production publisher and feed';status='REQUIRES_REVIEW';detail='Provision trusted publisher key, signed release and HTTPS feed; CI fixture keys are not production keys.'},
     [ordered]@{gate='Independent and third-party redistribution';status='REQUIRES_REVIEW';detail='Confirm application provenance, applicable source and notices, and redistribution authorization.'}
 )
@@ -71,7 +76,7 @@ $report = [ordered]@{
     repository=$repository;commit=$Commit;checkedUtc=[DateTime]::UtcNow.ToString('o')
     automatedTestsPassed=$automatedPassed;automated=@($results.ToArray());external=$external
     releaseAuthorized=$false
-    note='Only exact-commit runs are accepted. The latest run must pass every required matrix job. OEM candidate discovery is not real servicing. No signing, publication or approval is performed.'
+    note='Only exact-commit runs are accepted. The latest run must pass every required matrix job and the mandatory measured 192-DPI evidence step on all three architectures. OEM candidate discovery is not real servicing. No signing, publication or approval is performed.'
 }
 $report | ConvertTo-Json -Depth 8
 if ($RequireAutomatedTests -and -not $automatedPassed) { exit 1 }
