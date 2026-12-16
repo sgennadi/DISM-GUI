@@ -1,10 +1,5 @@
 name: Independent hosted Windows display discovery
 on:
-  push:
-    branches: [feature/independent-net11-reimplementation]
-    paths:
-      - '.github/workflows/independent-display-discovery.yml'
-      - 'tests/independent-display/**'
   workflow_dispatch:
 permissions:
   contents: read

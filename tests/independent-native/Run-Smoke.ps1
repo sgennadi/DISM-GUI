@@ -267,3 +267,52 @@ try {
 }
 if (-not $rejected) { throw 'Layout gate accepted a different physical monitor DPI.' }
 Write-Host 'PASS: real DPI gate rejects a mismatched monitor scale; geometry tests are not real DPI evidence.'
+
+# On disposable hosted runners only, try the standard Windows Settings
+# display controls after the original smoke/layout tests. A failed attempt
+# to obtain 200% is recorded as unavailable, never as a 192-DPI pass.
+if ($required -ne 192 -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    $probeDir = Join-Path $layoutReport 'display-discovery'
+    $probeScript = Join-Path (Get-Location).Path 'tests/independent-display/Probe-HostedDisplay.ps1'
+    $probe = $null
+    $probeStarted = $false
+    try {
+        $probeInfo = [Diagnostics.ProcessStartInfo]::new()
+        $probeInfo.FileName = (Get-Command powershell.exe -ErrorAction Stop).Source
+        $probeInfo.UseShellExecute = $false
+        $probeInfo.CreateNoWindow = $true
+        $probeInfo.RedirectStandardOutput = $true
+        $probeInfo.RedirectStandardError = $true
+        foreach ($argument in @('-NoProfile','-File',$probeScript,'-ReportDirectory',$probeDir,'-Attempt200')) { $probeInfo.ArgumentList.Add($argument) }
+        $probe = [Diagnostics.Process]::new()
+        $probe.StartInfo = $probeInfo
+        $probeStarted = $probe.Start()
+        if (-not $probeStarted) { throw 'Display probe did not start.' }
+        $probeOutput = $probe.StandardOutput.ReadToEndAsync()
+        $probeError = $probe.StandardError.ReadToEndAsync()
+        if (-not $probe.WaitForExit(90000)) { throw 'Hosted display Settings probe timed out.' }
+        if (-not $probeOutput.Wait(10000) -or -not $probeError.Wait(10000)) { throw 'Hosted display probe output timed out.' }
+        Write-Host $probeOutput.Result
+        if ($probe.ExitCode -ne 0) { throw "Display Settings probe exit=$($probe.ExitCode): $($probeError.Result)" }
+    } catch {
+        Write-Host ('Display Settings control unavailable: ' + $_.Exception.Message)
+    } finally {
+        if ($null -ne $probe) {
+            if ($probeStarted -and -not $probe.HasExited) { $probe.Kill($true); $probe.WaitForExit() }
+            $probe.Dispose()
+        }
+    }
+
+    $actual200 = Join-Path $layoutReport 'required-192-after-settings'
+    try {
+        & ./tests/independent-native/Run-LayoutAcceptance.ps1 -GuiExe $guiExe -FixtureWim $wim -ReportDirectory $actual200 -RequiredDpi 192
+        Write-Host 'PASS: actual 200% display acceptance after standard Windows Settings change.'
+    } catch {
+        $message = $_.Exception.Message
+        # An absent monitor is different from a layout failure on a 192-DPI
+        # monitor. Only the former is explicitly recorded as unavailable.
+        $absent = [regex]::Match($message,'LAYOUT-DPI-MISMATCH: required=192; available=([0-9,]*)')
+        if (-not $absent.Success -or ('192' -in $absent.Groups[1].Value.Split(','))) { throw }
+        Write-Host ('Actual 200% layout remains open; Windows reported available DPI=' + $absent.Groups[1].Value)
+    }
+}

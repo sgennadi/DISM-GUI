@@ -70,16 +70,32 @@ function Invoke-Launcher([string]$Exe,[string[]]$Arguments,[bool]$Success,[strin
         $process.Dispose()
     }
 }
-$publisher = [Security.Cryptography.RSA]::Create(3072)
+# Exercise the real Windows certificate-store entry points with a disposable,
+# non-exportable CNG key. Never add this certificate to a trust store or export
+# its private key. The test cleans up only the certificate it creates.
+$publisher = $null
+$publisherCert = $null
+$publisherThumbprint = $null
 $outsider = [Security.Cryptography.RSA]::Create(3072)
 try {
+    $subject = 'CN=DISM GUI CI publisher ' + [guid]::NewGuid().ToString('N')
+    $created = New-SelfSignedCertificate -Type Custom -Subject $subject -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 -KeyUsage DigitalSignature -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddDays(1))
+    $publisherThumbprint = [string]$created.Thumbprint
+    if ($created -is [IDisposable]) { $created.Dispose() }
+    if ($publisherThumbprint -cnotmatch '\A[0-9A-F]{40}\z') { throw 'Unexpected test certificate identity.' }
+    $publisherCert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$publisherThumbprint"
+    $publisher = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPrivateKey($publisherCert)
+    if ($publisher -isnot [Security.Cryptography.RSACng] -or $publisher.KeySize -ne 3072 -or $publisher.Key.ExportPolicy -ne [Security.Cryptography.CngExportPolicies]::None) { throw 'Expected a non-exportable CNG fixture key.' }
+
     # The keyless build has no production or test publisher embedded.
     $unconfigured = Join-Path $work 'unconfigured'
     dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false -o $unconfigured
     if ($LASTEXITCODE -ne 0) { throw 'Unconfigured launcher publish failed' }
     Invoke-Launcher (Join-Path $unconfigured 'DISM GUI Launcher.exe') @('--status') $false 'Publisher key is not configured'
     $keyFile = Join-Path $work 'fixture-public.spki'
-    [IO.File]::WriteAllBytes($keyFile,$publisher.ExportSubjectPublicKeyInfo())
+    $keyReport = & ./independent-release/Export-IndependentPublisherKey.ps1 -CertificateThumbprint $publisherThumbprint -OutputFile $keyFile
+    $keyDigest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($publisher.ExportSubjectPublicKeyInfo()))
+    if ((Get-FileHash -LiteralPath $keyFile -Algorithm SHA256).Hash -cne $keyDigest -or $keyReport -cne "Publisher SPKI SHA256: $keyDigest") { throw 'Certificate-store public key export mismatch.' }
     $launcherBuild = Join-Path $work 'keyed-build'
     dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r $env:TARGET_RID --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false "-p:IndependentPublisherKeyFile=$keyFile" -p:IndependentInitialRelease=1.2.2 -o $launcherBuild
     if ($LASTEXITCODE -ne 0) { throw 'Keyed test launcher publish failed' }
@@ -93,14 +109,20 @@ try {
     $badHealth = Join-Path $work 'wrong-version'
     # The release packager, not the adversarial fixture helper, creates
     # the two valid packages. The test notice is not a redistribution grant.
-    Import-Module ./independent-release/ReleasePackage.psm1 -Force
     $materials = Join-Path $work 'verified-wimlib'
     & ./independent-release/Get-WimlibReleaseMaterials.ps1 -Architecture $env:TARGET_ARCH -OutputDirectory $materials -BinaryZip $WimlibBinaryZip
     $fixtureNotices = Join-Path $materials 'licenses'
     [IO.File]::WriteAllText((Join-Path $fixtureNotices 'CI-FIXTURE.txt'),'Test-only package. No release or redistribution authorization.')
-    $initialReport = New-IndependentSignedPackage -SourceDirectory $PreviousGui -LicenseDirectory $fixtureNotices -OutputDirectory $initial -Version '1.2.2' -Architecture $env:TARGET_ARCH -SigningKey $publisher -WimlibBinaryZip $WimlibBinaryZip
-    $updateReport = New-IndependentSignedPackage -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $update -Version '1.2.3' -Architecture $env:TARGET_ARCH -SigningKey $publisher -WimlibBinaryZip $WimlibBinaryZip
-    if ($initialReport.Version -cne '1.2.2' -or $updateReport.Version -cne '1.2.3') { throw 'Signed release packager identity mismatch.' }
+    $initialReport = & ./independent-release/New-SignedIndependentRelease.ps1 -SourceDirectory $PreviousGui -LicenseDirectory $fixtureNotices -OutputDirectory $initial -Version '1.2.2' -Architecture $env:TARGET_ARCH -CertificateThumbprint $publisherThumbprint -WimlibBinaryZip $WimlibBinaryZip
+    $updateReport = & ./independent-release/New-SignedIndependentRelease.ps1 -SourceDirectory $NewGui -LicenseDirectory $fixtureNotices -OutputDirectory $update -Version '1.2.3' -Architecture $env:TARGET_ARCH -CertificateThumbprint $publisherThumbprint -WimlibBinaryZip $WimlibBinaryZip
+    if ($initialReport.Version -cne '1.2.2' -or $updateReport.Version -cne '1.2.3' -or $initialReport.PublisherKeySHA256 -cne $keyDigest -or $updateReport.PublisherKeySHA256 -cne $keyDigest) { throw 'Signed release packager identity mismatch.' }
+    foreach ($folder in @($initial,$update)) {
+        $manifest = [IO.File]::ReadAllBytes((Join-Path $folder 'release.json'))
+        $signature = [IO.File]::ReadAllBytes((Join-Path $folder 'release.sig'))
+        if (-not $publisher.VerifyData($manifest,$signature,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pss)) { throw 'Certificate-store package signature mismatch.' }
+    }
+    Write-Host 'PASS: real Windows certificate-store signing and public-key export with non-exportable fixture key; no trust-store change.'
+    Import-Module ./independent-release/ReleasePackage.psm1 -Force
     $wrongVersionOutput = Join-Path $work 'refused-version-package'
     $blocked = $false
     try {
@@ -259,6 +281,13 @@ try {
     Invoke-Launcher $exe @('--health') $true '^HEALTHY\|1\.2\.3\|[0-9]+$'
     Write-Host 'PASS: authenticated installed slot rejects alternate DLL while separate portable copy permits replacement'
 } finally {
-    $publisher.Dispose()
+    if ($null -ne $publisher) { $publisher.Dispose() }
+    if ($null -ne $publisherCert) { $publisherCert.Dispose() }
     $outsider.Dispose()
+    if ($publisherThumbprint -cmatch '\A[0-9A-F]{40}\z') {
+        $certPath = "Cert:\CurrentUser\My\$publisherThumbprint"
+        Remove-Item -LiteralPath $certPath -DeleteKey -Force
+        if (Test-Path -LiteralPath $certPath) { throw 'Disposable publisher certificate cleanup failed.' }
+        Write-Host 'PASS: disposable publisher certificate and its private key removed.'
+    }
 }

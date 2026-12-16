@@ -1,10 +1,11 @@
-# Discovery in disposable GitHub-hosted Windows desktop sessions only.
-# Does not change display configuration or take desktop screenshots.
+# Discovery and optional standard Display Settings changes in disposable
+# GitHub-hosted Windows desktop sessions only. No registry writes, custom
+# scaling, synthetic DPI messages, display-driver installs or screenshots.
 [CmdletBinding()]
-param([Parameter(Mandatory)][string]$ReportDirectory)
+param([Parameter(Mandatory)][string]$ReportDirectory,[switch]$Attempt200)
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'This discovery is limited to disposable GitHub-hosted Windows runners.' }
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') { throw 'This probe is limited to disposable GitHub-hosted Windows runners.' }
 $report = [IO.Path]::GetFullPath($ReportDirectory)
 $null = New-Item -ItemType Directory -Path $report
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
@@ -13,6 +14,7 @@ $root = [Windows.Automation.AutomationElement]::RootElement
 $all = [Windows.Automation.Condition]::TrueCondition
 $desc = [Windows.Automation.TreeScope]::Descendants
 $children = [Windows.Automation.TreeScope]::Children
+$elementType = [Windows.Automation.AutomationElement]::ControlTypeProperty
 function Describe([Windows.Automation.AutomationElement]$element) {
     [pscustomobject]@{
         name=$element.Current.Name; id=$element.Current.AutomationId
@@ -31,8 +33,58 @@ function Find-Settings {
         } catch {}
     }
 }
+function Find-DisplayCombo([Windows.Automation.AutomationElement]$window,[string]$kind) {
+    $combos = @($window.FindAll($desc,[Windows.Automation.PropertyCondition]::new($elementType,[Windows.Automation.ControlType]::ComboBox)))
+    $matches = @(foreach ($element in $combos) {
+        if ($kind -eq 'Scale') {
+            if ($element.Current.Name -match '^Scale(\b|$)' -or $element.Current.AutomationId -match '(?i)Display_Scaling') { $element }
+        } elseif ($element.Current.Name -match '^Display resolution(\b|$)' -or $element.Current.AutomationId -match '(?i)Display_Resolution') { $element }
+    })
+    if ($matches.Count -eq 1) { return $matches[0] }
+}
+function Read-Options([Windows.Automation.AutomationElement]$window,[string]$kind,[string[]]$preferences,[bool]$select) {
+    $combo = Find-DisplayCombo $window $kind
+    if ($null -eq $combo -or -not $combo.Current.IsEnabled) { return [pscustomobject]@{kind=$kind; items=@(); selected=$null} }
+    $expand = $null
+    if (-not $combo.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$expand)) { return [pscustomobject]@{kind=$kind; items=@(); selected=$null} }
+    $picked = $null
+    $items = @()
+    try {
+        $expand.Expand()
+        Start-Sleep -Milliseconds 800
+        # Some Settings versions expose the list as a popup. Enumerate only
+        # descendants of this Settings frame and its own process popup windows.
+        $condition = [Windows.Automation.PropertyCondition]::new($elementType,[Windows.Automation.ControlType]::ListItem)
+        $list = @($combo.FindAll($desc,$condition))
+        if (-not $list.Count) { $list = @($window.FindAll($desc,$condition)) }
+        if (-not $list.Count) {
+            foreach ($top in $root.FindAll($children,$all)) {
+                try {
+                    $p = Get-Process -Id $top.Current.ProcessId -ErrorAction Stop
+                    if ($p.SessionId -eq $session -and $p.ProcessName -eq 'SystemSettings') { $list += @($top.FindAll($desc,$condition)) }
+                } catch {}
+            }
+        }
+        $items = @(foreach ($item in $list) { try { Describe $item } catch {} })
+        if ($select) {
+            foreach ($preference in $preferences) {
+                $matching = @($list | Where-Object { $_.Current.Name -match $preference -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
+                if ($matching.Count -ne 1) { continue }
+                $selection = $null
+                if ($matching[0].TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection)) {
+                    $picked = $matching[0].Current.Name
+                    $selection.Select()
+                    break
+                }
+            }
+        }
+    } finally {
+        try { $expand.Collapse() } catch {}
+    }
+    return [pscustomobject]@{kind=$kind; items=$items; selected=$picked}
+}
 $state = [ordered]@{
-    commit=$env:GITHUB_SHA; session=$session; interactive=[Environment]::UserInteractive
+    commit=$env:GITHUB_SHA; session=$session; interactive=[Environment]::UserInteractive; attempt200=[bool]$Attempt200
     screens=@([Windows.Forms.Screen]::AllScreens | ForEach-Object {
         @{primary=$_.Primary; width=$_.Bounds.Width; height=$_.Bounds.Height; workingWidth=$_.WorkingArea.Width; workingHeight=$_.WorkingArea.Height}
     })
@@ -49,31 +101,46 @@ try {
     if ($null -eq $window) { throw 'No Windows Settings window available.' }
     $state.settingsWindow = $true
     Start-Sleep -Seconds 3
-    $elements = @($window.FindAll($desc,$all))
-    $state.controls = @(foreach ($element in $elements) {
+    $state.controls = @(foreach ($element in $window.FindAll($desc,$all)) {
         try { Describe $element } catch {}
     })
-    # Expand only the identified Scale or Display resolution combo boxes.
-    # No selection and no arbitrary input is performed.
-    foreach ($element in $elements) {
-        try {
-            if ($element.Current.ControlType -ne [Windows.Automation.ControlType]::ComboBox) { continue }
-            if ($element.Current.Name -notmatch '^(Scale|Display resolution)(\b|$)' -and $element.Current.AutomationId -notmatch '(?i)Display_(Scaling|Resolution)') { continue }
-            $pattern = $null
-            if (-not $element.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern,[ref]$pattern)) { continue }
-            $label = $element.Current.Name
-            $pattern.Expand()
-            Start-Sleep -Milliseconds 600
-            $items = @($window.FindAll($desc,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem)))
-            $state.options += [pscustomobject]@{name=$label; items=@($items | ForEach-Object { Describe $_ })}
-            $pattern.Collapse()
-        } catch {
-            Write-Host ('Could not inspect Settings control: ' + $_.Exception.Message)
+    $scale = Read-Options $window 'Scale' @('^200\s*%(\s*\(Recommended\))?$') ([bool]$Attempt200)
+    $state.options += $scale
+    if ($Attempt200 -and -not $scale.selected) {
+        # Select only a standard resolution actually offered by Settings.
+        # On the disposable runner, prefer 4K, then 1440p, then 1080p.
+        $resolution = Read-Options $window 'Resolution' @(
+            '^3840\s*[x\u00d7]\s*2160(\s*\(Recommended\))?$',
+            '^2560\s*[x\u00d7]\s*1440(\s*\(Recommended\))?$',
+            '^1920\s*[x\u00d7]\s*1080(\s*\(Recommended\))?$'
+        ) $true
+        $state.options += $resolution
+        if ($resolution.selected) {
+            for ($i=0; $i -lt 8; $i++) {
+                Start-Sleep -Milliseconds 500
+                $window = Find-Settings
+                if ($null -eq $window) { continue }
+                $keep = @($window.FindAll($desc,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Keep changes')) | Where-Object { $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
+                if ($keep.Count -eq 1) {
+                    $invoke = $null
+                    if ($keep[0].TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$invoke)) { $invoke.Invoke(); break }
+                }
+            }
+            Start-Sleep -Seconds 2
+            $window = Find-Settings
+            if ($null -ne $window) {
+                $scale = Read-Options $window 'Scale' @('^200\s*%(\s*\(Recommended\))?$') $true
+                $state.options += $scale
+            }
         }
+    } elseif (-not $Attempt200) {
+        $state.options += Read-Options $window 'Resolution' @() $false
     }
-    $state.result = 'SETTINGS_DISCOVERED'
+    # Selecting the option never constitutes DPI acceptance. The separate
+    # published GUI must still report native GetDpiForWindow=192 on all renders.
+    $state.result = if ($scale.selected) { 'SCALE_REQUESTED' } else { 'SETTINGS_DISCOVERED' }
 } catch { $state.error = $_.Exception.Message }
 finally {
     $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $report 'display-discovery.json') -Encoding UTF8
-    Write-Host ($state | ConvertTo-Json -Depth 8)
+    Write-Host ('Display Settings probe: ' + $state.result + '; session=' + $state.session + '; error=' + $state.error)
 }
