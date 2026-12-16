@@ -1,0 +1,31 @@
+name: Independent hosted Windows display discovery
+on:
+  push:
+    branches: [feature/independent-net11-reimplementation]
+    paths:
+      - '.github/workflows/independent-display-discovery.yml'
+      - 'tests/independent-display/**'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  discover:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Discover interactive Windows display capabilities
+        shell: powershell
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: ./tests/independent-display/Probe-HostedDisplay.ps1 -ReportDirectory display-discovery
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: display-discovery-${{ matrix.runner }}
+          path: display-discovery/
+          if-no-files-found: error

@@ -3,6 +3,8 @@ on:
   push:
     branches: [feature/independent-net11-reimplementation]
     paths:
+      - 'tests/independent-display/**'
+      - '.github/workflows/independent-display-discovery.yml'
       - '.github/workflows/independent-windows-vm-acceptance.yml'
       - 'tests/independent-native/Run-WindowsVmAcceptance.ps1'
       - 'tests/independent-native/Find-Arm64OemCopyInf.ps1'
