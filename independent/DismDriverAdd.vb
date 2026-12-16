@@ -39,6 +39,23 @@ Namespace IndependentDismGui
         Public Const MaxBatch As Integer = 100
 
         Public Shared Function DefaultSelection(scan As DismInfScanResult) As IReadOnlyList(Of DismInfCandidate)
+            Dim items = Recommendations(scan)
+            If items.Count > MaxBatch Then Return Array.Empty(Of DismInfCandidate)()
+            Return items
+        End Function
+
+        ' Resolve duplicates, boot-critical members and overlapping graphs on
+        ' the complete scan before allowing a filter to narrow the selection.
+        ' Never make an ambiguous family look unique by hiding another row.
+        Friend Shared Function NewInView(scan As DismInfScanResult, visible As ISet(Of DismInfCandidate)) As IReadOnlyList(Of DismInfCandidate)
+            If visible Is Nothing Then Throw New ArgumentNullException(NameOf(visible))
+            Dim matches = Recommendations(scan).Where(Function(item) item.Decision.Status = "New INF family" AndAlso visible.Contains(item)).ToArray()
+            If matches.Length > MaxBatch Then Throw New InvalidOperationException("More than " & MaxBatch & " new packages match. Narrow the search before selecting them.")
+            If matches.Length > 0 Then ValidateSelection(scan, matches)
+            Return Array.AsReadOnly(matches)
+        End Function
+
+        Private Shared Function Recommendations(scan As DismInfScanResult) As IReadOnlyList(Of DismInfCandidate)
             Dim result As New List(Of DismInfCandidate)()
             If scan Is Nothing OrElse (scan.Architecture <> 9UI AndAlso scan.Architecture <> 12UI) Then Return result.AsReadOnly()
             ' Ambiguous source families are never selected automatically.
@@ -57,7 +74,6 @@ Namespace IndependentDismGui
                 unique.Add(item)
                 used.UnionWith(familyNames)
             Next
-            If unique.Count > MaxBatch Then unique.Clear()
             Return unique.AsReadOnly()
         End Function
 

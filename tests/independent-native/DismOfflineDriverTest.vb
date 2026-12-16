@@ -94,9 +94,21 @@ Namespace NativeSmoke
             For Each item In scan.Candidates
                 Log(report, "Candidate: " & Path.GetFileName(item.InfPath) & " | " & item.Decision.Status & " | " & item.Decision.Reason)
             Next
+            ' Exercise the same filtered Select new policy as Driver Studio.
+            ' The ARM64 deployment pack includes overlapping parent/child
+            ' roots. Prefer two independent graphs with the most companions.
+            If scan.Architecture = 12UI Then
+                Dim visible = New HashSet(Of DismInfCandidate)(scan.Candidates.Where(Function(item) item.Decision.Eligible AndAlso Scenario(item) = "CopyINF"))
+                Dim proposedGraphs = DismDriverStagePolicy.NewInView(scan, visible)
+                For Each item In proposedGraphs.OrderByDescending(Function(candidate) candidate.CopyInfGraph.Nodes.Count).ThenBy(Function(candidate) candidate.InfPath, StringComparer.OrdinalIgnoreCase).Take(2)
+                    Log(report, "Select new: " & Path.GetFileName(item.InfPath) & " | reviewed graph packages=" & item.CopyInfGraph.Nodes.Count)
+                    chosen.Add(item)
+                Next
+            End If
             ' Each real scenario is counted only if a signed, eligible package
             ' actually passes the production staging policy and post-commit checks.
             For Each kind In New String() {"CopyINF", "IncludeNeeds", "SinglePackage"}
+                If kind = "CopyINF" AndAlso chosen.Count > 0 Then Continue For
                 For Each item In scan.Candidates.Where(Function(candidate) candidate.Decision.Eligible AndAlso Scenario(candidate) = kind).OrderBy(Function(candidate) candidate.Details.Package.BootCritical).ThenBy(Function(candidate) candidate.InfPath, StringComparer.OrdinalIgnoreCase)
                     Dim proposed As New List(Of DismInfCandidate)(chosen) From {item}
                     Try

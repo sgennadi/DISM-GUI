@@ -2,7 +2,22 @@
 
 This project is a newly authored .NET 11 Windows Forms application. It does not download, patch, compile or link the mikecel79/DISMGUI source tree.
 
-Current implemented functionality: choose a local image and run a read-only DISM /Get-WimInfo command, and inspect mounted WIM images with /Get-MountedWimInfo. The UI is DPI-aware. All other DISM GUI features remain to be independently implemented or provenance-reviewed before reuse.
+This preview includes WIM 360, Mount Manager and Driver Studio. WIM 360 reads, compares and verifies image contents. Mount Manager uses the Windows DISM API. Driver Studio can stage reviewed signed drivers into healthy writable x64 and ARM64 images. Review all changes before choosing Commit. Staging and committing are separate operations.
+
+### Working with large driver folders
+
+1. Choose a folder. The scan compares the packages with the selected mount and applies the default recommendations. **Refresh** repeats the scan.
+2. Filter by version status, **CopyINF**, **Include / Needs** or **Selected**. The dependency filters use the available audit results. A package that failed before dependency inspection may appear only under **Review / skipped** or **All**.
+3. **Select new** replaces all checks with eligible new INF families in the current view. It excludes upgrades, ambiguous families, boot-critical packages and overlapping companion groups. Duplicate detection uses the entire source folder even if a filter hides one of the copies. An empty or oversized result preserves the previous selection. Narrow the search if more than 100 packages match.
+4. **Clear all** removes every check, including hidden ones. Filtering by itself keeps all selections. Review the hidden count and the complete package list before confirming **Add selected to WIM**.
+
+### Verification
+
+The servicing VM checks persisted CopyINF on both the full Windows image and Setup WinPE for each architecture. The ARM64 job uses unchanged driver directories from the pinned Lenovo ThinkPad T14s package. The [first ARM64 run](https://github.com/sgennadi/DISM-GUI/actions/runs/49646438751/job/152907075915) verified `synaUtilApp_ext.inf` and `synaUtilApp_cmp.inf` after remount on Windows 11 IoT Enterprise LTSC and Setup WinPE. The expanded test prefers up to two non-overlapping CopyINF graphs using the same **Select new** policy as Driver Studio. Only the temporary test copy is committed. The discovery report and a valid CAT signature alone cannot pass the servicing test.
+
+The layout test records the measured display scales, tests a 192 DPI monitor when available, and checks the names, dimensions and SHA-256 of fourteen PNGs from seven windows. A report at 96 DPI does not establish 200% scaling. The test selects a matching monitor without changing display settings.
+
+The sections below include historical implementation notes. For a release decision use the checks for the candidate commit and review the external prerequisites in `independent-release/Get-IndependentReleaseReadiness.ps1`.
 
 The legacy project and its upstream-fetching scripts remain elsewhere in the repository for comparison only. They are NOT part of this independent project's build. Do not redistribute a repository-wide source archive as independently licensed until the legacy material is removed or rights are established.
 

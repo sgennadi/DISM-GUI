@@ -22,10 +22,14 @@ Namespace IndependentDismGui
         Private ReadOnly filterBox As New ComboBox() With {.Dock = DockStyle.Fill, .DropDownStyle = ComboBoxStyle.DropDownList}
         Private ReadOnly auditButton As New Button() With {.Text = "Audit package", .AutoSize = True, .Enabled = False}
         Private ReadOnly addButton As New Button() With {.Text = "Add selected to WIM", .AutoSize = True, .Enabled = False}
+        Private ReadOnly selectNewButton As New Button() With {.Text = "Select new", .AutoSize = True, .Enabled = False}
+        Private ReadOnly clearButton As New Button() With {.Text = "Clear all", .AutoSize = True, .Enabled = False}
+        Private ReadOnly selectionTips As New ToolTip()
         Private ReadOnly chosen As New HashSet(Of DismInfCandidate)()
         Private ReadOnly filterTimer As New System.Windows.Forms.Timer() With {.Interval = 180}
         Private filtering As Boolean
         Private visibleCandidates As New HashSet(Of DismInfCandidate)()
+        Private hasNewInView As Boolean
         Private stageActive As Boolean
         Private ReadOnly status As New Label() With {.Dock = DockStyle.Fill, .AutoSize = True, .UseMnemonic = False}
         Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = False, .VirtualMode = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .MultiSelect = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
@@ -67,7 +71,7 @@ Namespace IndependentDismGui
             Dim filters As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 2}
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 76))
             filters.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 24))
-            filterBox.Items.AddRange(New Object() {"All", "Candidates", "Review / skipped"})
+            filterBox.Items.AddRange(New Object() {"All", "Candidates", "Review / skipped", "New INF families", "Newer versions", "Same date/version", "CopyINF", "Include / Needs", "Selected"})
             filterBox.SelectedIndex = 0
             filters.Controls.Add(searchBox, 0, 0)
             filters.Controls.Add(filterBox, 1, 0)
@@ -89,7 +93,13 @@ Namespace IndependentDismGui
             layout.Controls.Add(grid, 0, 4)
             Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .FlowDirection = FlowDirection.RightToLeft, .WrapContents = True}
             actions.Controls.Add(addButton)
+            actions.Controls.Add(clearButton)
+            actions.Controls.Add(selectNewButton)
             actions.Controls.Add(auditButton)
+            selectionTips.SetToolTip(selectNewButton, "Replace all selections with visible, unambiguous new INF families. Excludes upgrades and boot-critical packages.")
+            selectionTips.SetToolTip(clearButton, "Clear all checks, including those hidden by filters.")
+            AddHandler selectNewButton.Click, Sub(sender, e) ChangeChecks(True)
+            AddHandler clearButton.Click, Sub(sender, e) ChangeChecks(False)
             layout.Controls.Add(actions, 0, 5)
             layout.Controls.Add(status, 0, 6)
             AddHandler layout.SizeChanged, Sub(sender, e)
@@ -123,7 +133,10 @@ Namespace IndependentDismGui
                                                            filterTimer.Stop()
                                                            ApplyFilter()
                                                        End Sub
-            AddHandler FormClosed, Sub(sender, e) filterTimer.Dispose()
+            AddHandler FormClosed, Sub(sender, e)
+                                       filterTimer.Dispose()
+                                       selectionTips.Dispose()
+                                   End Sub
             AddHandler chooseButton.Click, AddressOf ChooseFolder
             AddHandler refreshButton.Click, Async Sub(sender, e)
                                                 Await ScanAsync()
@@ -196,10 +209,13 @@ Namespace IndependentDismGui
             result = Nothing
             chosen.Clear()
             addButton.Enabled = False
+            selectNewButton.Enabled = False
+            clearButton.Enabled = False
             auditButton.Enabled = False
             grid.RowCount = 0
             rows = Array.Empty(Of DismInfCandidate)()
             visibleCandidates.Clear()
+            hasNewInView = False
             chooseButton.Enabled = False
             refreshButton.Enabled = False
             cancelOperationButton.Enabled = True
@@ -253,6 +269,12 @@ Namespace IndependentDismGui
             Dim mode = CStr(filterBox.SelectedItem)
             If mode = "Candidates" AndAlso Not item.Decision.Eligible Then Return False
             If mode = "Review / skipped" AndAlso item.Decision.Eligible Then Return False
+            If mode = "Selected" AndAlso Not chosen.Contains(item) Then Return False
+            If mode = "New INF families" AndAlso item.Decision.Status <> "New INF family" Then Return False
+            If mode = "Newer versions" AndAlso item.Decision.Status <> "Newer candidate" Then Return False
+            If mode = "Same date/version" AndAlso item.Decision.Status <> "Same date/version" Then Return False
+            If mode = "CopyINF" AndAlso (item.DependencyAudit Is Nothing OrElse item.DependencyAudit.CopyInfReferences.Count = 0) Then Return False
+            If mode = "Include / Needs" AndAlso (item.DependencyAudit Is Nothing OrElse item.DependencyAudit.TargetFiles.Count = 0) Then Return False
             Dim term = searchBox.Text.Trim()
             If term.Length = 0 Then Return True
             If item.InfPath.Contains(term, StringComparison.OrdinalIgnoreCase) OrElse item.Decision.Status.Contains(term, StringComparison.OrdinalIgnoreCase) OrElse item.Decision.Reason.Contains(term, StringComparison.OrdinalIgnoreCase) Then Return True
@@ -275,6 +297,7 @@ Namespace IndependentDismGui
                     grid.RowCount = 0
                     rows = nextRows
                     visibleCandidates = New HashSet(Of DismInfCandidate)(rows)
+                    hasNewInView = rows.Any(Function(item) item.Decision.Eligible AndAlso item.Decision.Status = "New INF family")
                     grid.RowCount = rows.Length
                     If previous IsNot Nothing Then
                         Dim index = Array.IndexOf(rows, previous)
@@ -305,11 +328,36 @@ Namespace IndependentDismGui
             End Select
         End Sub
 
+        Private Sub ChangeChecks(onlyNew As Boolean)
+            If cancellation IsNot Nothing OrElse result Is Nothing OrElse target.Mode <> 0 OrElse filtering Then Return
+            If grid.IsCurrentCellInEditMode AndAlso Not grid.EndEdit() Then Return
+            ' Apply a pending search immediately, even if the debounce timer
+            ' has not fired and the user never clicked inside the grid.
+            ApplyFilter()
+            Dim replacement As IReadOnlyList(Of DismInfCandidate) = Array.Empty(Of DismInfCandidate)()
+            If onlyNew Then
+                Try
+                    replacement = DismDriverStagePolicy.NewInView(result, visibleCandidates)
+                Catch ex As InvalidOperationException
+                    status.Text = ex.Message & " Selection unchanged."
+                    Return
+                End Try
+                If replacement.Count = 0 Then
+                    status.Text = "No unambiguous, non-boot-critical new packages in this view. Selection unchanged."
+                    Return
+                End If
+            End If
+            chosen.Clear()
+            chosen.UnionWith(replacement)
+            ApplyFilter()
+            grid.InvalidateColumn(7)
+        End Sub
+
         Private Sub UpdateAddButton()
             addButton.Enabled = False
             If result Is Nothing OrElse target.Mode <> 0 OrElse cancellation IsNot Nothing OrElse chosen.Count = 0 Then Return
             Try
-                DismDriverStagePolicy.ValidateSelection(result, result.Candidates.Where(Function(item) chosen.Contains(item)).ToArray())
+                DismDriverStagePolicy.ValidateSelection(result, chosen.ToArray())
                 addButton.Enabled = True
             Catch ex As Exception
                 ' Invalid selections remain visible for correction.
@@ -320,7 +368,10 @@ Namespace IndependentDismGui
             If result Is Nothing Then Return
             UpdateAddButton()
             UpdateAuditButton()
-            Dim hidden = chosen.Count - chosen.Where(Function(item) visibleCandidates.Contains(item)).Count()
+            Dim canSelect = cancellation Is Nothing AndAlso target.Mode = 0 AndAlso (result.Architecture = 9UI OrElse result.Architecture = 12UI)
+            selectNewButton.Enabled = canSelect AndAlso hasNewInView
+            clearButton.Enabled = canSelect AndAlso chosen.Count > 0
+            Dim hidden = chosen.Where(Function(item) Not visibleCandidates.Contains(item)).Count()
             status.Text = ArchitectureText(result.Architecture) & " | " & rows.Length & "/" & result.Candidates.Count & " INF shown | " & chosen.Count & " selected (" & hidden & " hidden by filters) | " & result.SkippedLinks & " links skipped."
             If target.Mode <> 0 Then
                 status.Text &= " Read-only mount."
@@ -339,6 +390,11 @@ Namespace IndependentDismGui
                 chosen.Add(item)
             Else
                 chosen.Remove(item)
+            End If
+            ' Avoid changing the virtual row count inside CellValuePushed.
+            If CStr(filterBox.SelectedItem) = "Selected" Then
+                filterTimer.Stop()
+                filterTimer.Start()
             End If
             UpdateSelectionStatus()
         End Sub
@@ -377,6 +433,8 @@ Namespace IndependentDismGui
             cancellation = tokenSource
             stageActive = True
             addButton.Enabled = False
+            selectNewButton.Enabled = False
+            clearButton.Enabled = False
             auditButton.Enabled = False
             chooseButton.Enabled = False
             refreshButton.Enabled = False
@@ -406,6 +464,7 @@ Namespace IndependentDismGui
                 grid.RowCount = 0
                 rows = Array.Empty(Of DismInfCandidate)()
                 visibleCandidates.Clear()
+                hasNewInView = False
                 chooseButton.Enabled = True
                 refreshButton.Enabled = Directory.Exists(folderBox.Text)
                 cancelOperationButton.Enabled = False
@@ -482,6 +541,8 @@ Namespace IndependentDismGui
             Dim tokenSource As New CancellationTokenSource()
             cancellation = tokenSource
             addButton.Enabled = False
+            selectNewButton.Enabled = False
+            clearButton.Enabled = False
             auditButton.Enabled = False
             chooseButton.Enabled = False
             refreshButton.Enabled = False

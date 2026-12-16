@@ -130,6 +130,29 @@ Namespace NativeSmoke
             Dim critical = Candidate(root, "critical.inf", criticalDetails, 9UI)
             Dim criticalScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {critical}, 0)
             Require(DismDriverStagePolicy.DefaultSelection(criticalScan).Count = 0, "boot critical packages require explicit selection")
+            Dim visible As New HashSet(Of DismInfCandidate) From {good}
+            Require(DismDriverStagePolicy.NewInView(uniqueScan, visible).Single() Is good, "Select new works without a highlighted row")
+            Require(DismDriverStagePolicy.NewInView(ambiguous, visible).Count = 0, "filter cannot hide duplicate INF identity")
+            Require(DismDriverStagePolicy.NewInView(uniqueScan, New HashSet(Of DismInfCandidate) From {duplicate}).Count = 0, "hidden and stale candidates excluded")
+            Require(DismDriverStagePolicy.NewInView(criticalScan, New HashSet(Of DismInfCandidate) From {critical}).Count = 0, "Select new excludes boot-critical drivers")
+            Dim upgrade As New DismInfCandidate(good.InfPath, detail, good.Fingerprint, DismDriverComparison.Evaluate(detail, 9UI, New DismInfDetails() {Inf("1.0.0.0", "2025-01-01")}), good.CatalogAudit, good.PackageAudit)
+            Dim upgradeScan As New DismInfScanResult(9UI, root, New DismInfCandidate() {upgrade}, 0)
+            Require(DismDriverStagePolicy.DefaultSelection(upgradeScan).Single() Is upgrade AndAlso DismDriverStagePolicy.NewInView(upgradeScan, New HashSet(Of DismInfCandidate) From {upgrade}).Count = 0, "Select new excludes upgrades without changing default recommendations")
+            Dim many As New List(Of DismInfCandidate)()
+            For i As Integer = 0 To DismDriverStagePolicy.MaxBatch
+                Dim name = "item" & i & ".inf"
+                Dim record As New DismDriverRecord("", name, "Vendor", "Net", "2.0.0.0", "2026-01-01", False, False, 2, "vendor.cat")
+                many.Add(Candidate(root, name, New DismInfDetails(record, detail.ClassGuid, detail.Hardware), 9UI))
+            Next
+            Dim large As New DismInfScanResult(9UI, root, many.AsReadOnly(), 0)
+            Dim tooMany As Boolean = False
+            Try
+                DismDriverStagePolicy.NewInView(large, New HashSet(Of DismInfCandidate)(many))
+            Catch ex As InvalidOperationException
+                tooMany = True
+            End Try
+            Require(tooMany AndAlso DismDriverStagePolicy.DefaultSelection(large).Count = 0, "oversized selection is never silently truncated")
+            Require(DismDriverStagePolicy.NewInView(large, New HashSet(Of DismInfCandidate)(many.Take(3))).Count = 3, "filter narrows large scan before selection limit")
             Require(DismDriverStagePolicy.SameDetails(detail, detail, 9UI), "same staged metadata accepted")
             Require(Not DismDriverStagePolicy.SameDetails(detail, Inf("2.1.0.0", "2026-01-01"), 9UI), "changed version rejected during revalidation")
             Require(Not DismDriverStagePolicy.SameDetails(detail, Inf("2.0.0.0", "2026-01-01", signature:=1), 9UI), "changed signature rejected during revalidation")
