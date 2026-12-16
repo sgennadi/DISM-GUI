@@ -4,6 +4,13 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Use a disposable GitHub-hosted Windows VM.' }
+$identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+try {
+    $principal = [Security.Principal.WindowsPrincipal]::new($identity)
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw 'Authenticode fixture requires an already elevated disposable runner.' }
+} finally { $identity.Dispose() }
+# Reuse the bounded certificate-store utility tested by the HTTPS fixture.
+. (Join-Path $PSScriptRoot 'Run-HttpsLauncherSmoke.ps1')
 $report = [IO.Path]::GetFullPath($ReportDirectory)
 New-Item -ItemType Directory -Path $report | Out-Null
 $work = Join-Path $env:RUNNER_TEMP ('release-bundle-smoke-' + [guid]::NewGuid().ToString('N'))
@@ -46,6 +53,7 @@ function Invoke-Launcher([string]$Exe,[string[]]$Arguments,[string]$Expected) {
 New-PrivateDirectory $work
 $thumb = $null
 $rootThumb = $null
+$rootTrustAttempted = $false
 $codeThumb = $null
 $state = [ordered]@{commit=$env:GITHUB_SHA;result='FAIL';packages=@();filesVerified=0;signaturesVerified=0;wrongPublisherRejected=$false;changedLauncherRejected=$false;extraFileRejected=$false;actualInstall=$false;fixtureKeyDeleted=$false;authenticodeVerified=0;timestampRequiredRejected=$false;wrongAuthenticodePublisherRejected=$false;authenticodeFixtureRemoved=$false;error=$null}
 try {
@@ -67,8 +75,10 @@ try {
         if ($rootThumb -cnotmatch '\A[0-9A-F]{40}\z' -or $codeThumb -cnotmatch '\A[0-9A-F]{40}\z') { throw 'Unexpected Authenticode test identity.' }
         $rootFile = Join-Path $work 'authenticode-fixture-root.cer'
         [IO.File]::WriteAllBytes($rootFile,$rootCert.RawData)
-        if (Test-Path -LiteralPath "Cert:\CurrentUser\Root\$rootThumb") { throw 'Unexpected existing fixture trust root.' }
-        Import-Certificate -FilePath $rootFile -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+        if ((Get-CiRootCount $rootThumb) -ne 0) { throw 'Unexpected existing fixture trust root.' }
+        $rootTrustAttempted = $true
+        Invoke-CiCertificateTool @('-f','-addstore','Root',$rootFile)
+        if ((Get-CiRootCount $rootThumb) -ne 1) { throw 'Fixture CA missing from machine trust store.' }
     } finally { $rootCert.Dispose() }
     $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
     $signTool = @(Get-ChildItem -LiteralPath $sdkBin -Directory | Where-Object { $_.Name -match '^10\.0\.[0-9]+\.[0-9]+$' } | Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Join-Path $_.FullName 'x64/signtool.exe' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }) | Select-Object -First 1
@@ -148,9 +158,8 @@ try {
     try {
         try {
             try {
-                if ($rootThumb -cmatch '\A[0-9A-F]{40}\z') {
-                    $rootPath = "Cert:\CurrentUser\Root\$rootThumb"
-                    if (Test-Path -LiteralPath $rootPath) { Remove-Item -LiteralPath $rootPath -Force }
+                if ($rootTrustAttempted -and $rootThumb -cmatch '\A[0-9A-F]{40}\z') {
+                    Remove-CiTlsRoot $rootThumb
                 }
             } finally {
                 try {
@@ -160,7 +169,7 @@ try {
                 }
             }
             if ($null -ne $codeThumb -and $null -ne $rootThumb) {
-                $state.authenticodeFixtureRemoved = -not ((Test-Path -LiteralPath "Cert:\CurrentUser\Root\$rootThumb") -or (Test-Path -LiteralPath "Cert:\CurrentUser\My\$rootThumb") -or (Test-Path -LiteralPath "Cert:\CurrentUser\My\$codeThumb"))
+                $state.authenticodeFixtureRemoved = -not (((Get-CiRootCount $rootThumb) -ne 0) -or (Test-Path -LiteralPath "Cert:\CurrentUser\My\$rootThumb") -or (Test-Path -LiteralPath "Cert:\CurrentUser\My\$codeThumb"))
                 if (-not $state.authenticodeFixtureRemoved) { throw 'Authenticode fixture trust/key cleanup failed.' }
             }
         } finally {
