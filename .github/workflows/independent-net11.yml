@@ -34,3 +34,21 @@ jobs:
           name: independent-launcher-unconfigured-${{ matrix.rid }}
           path: independent-launcher-out/${{ matrix.rid }}
           if-no-files-found: error
+
+  bundle:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '11.0.x'
+      - name: Build and verify the complete candidate with a disposable publisher
+        shell: pwsh
+        run: ./tests/independent-native/Run-ReleaseBundleSmoke.ps1 -ReportDirectory bundle-review
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: independent-bundle-review
+          path: bundle-review/
+          if-no-files-found: error

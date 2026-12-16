@@ -3,7 +3,8 @@ param(
     [Parameter(Mandatory)][ValidateSet('x86','x64','arm64')][string]$Architecture,
     [Parameter(Mandatory)][string]$OutputDirectory,
     [string]$BinaryZip,
-    [string]$SourceArchive
+    [string]$SourceArchive,
+    [switch]$RetainVerifiedBinary
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -153,6 +154,15 @@ try {
             }
             if (-not (Test-Path -LiteralPath (Join-Path $native 'libwim-15.dll') -PathType Leaf)) { throw 'Upstream native DLL was not copied.' }
         } finally { $zip.Dispose() }
+        # The local bundle builder needs the exact upstream binary ZIP as
+        # an independent input to its signing-time check. Keep it only when
+        # requested and never place it in the signed application's licenses.
+        if ($RetainVerifiedBinary) {
+            $binary.Position = 0
+            $verifiedBinary = Join-Path $staging 'verified-wimlib-binary.zip'
+            Copy-Locked $binary $verifiedBinary $binary.Length 8388608
+            if ((Get-FileHash -LiteralPath $verifiedBinary -Algorithm SHA256).Hash -cne $binaryHash) { throw 'Retained binary archive hash mismatch.' }
+        }
         # Preserve the complete exact release tarball, not a reconstructed
         # Git checkout or a subset of the source files.
         Copy-Locked $source (Join-Path $licenses $sourceName) $source.Length 8388608

@@ -36,3 +36,21 @@ The non-release source-review workflow exports only exact committed files from `
 ## Certificate-store trial and remaining production inputs
 
 The exact-commit native run [49760840587](https://github.com/sgennadi/DISM-GUI/actions/runs/49760840587) passed certificate-store signing, public-key export, actual signed installation/update and fixture key cleanup on x86, x64 and ARM64. The key was a non-exportable disposable RSA-3072 CNG key; the run does not establish a production publisher identity or Windows Authenticode signature. Review the actual certificate/key and signed release feed separately before publishing. Display Settings offered at most 1920×1080 and 175% scale on those hosted Windows desktops. All measured layout renders from that run were at 96 DPI; the next trial requests the highest offered standard scale as additional evidence. Real 192-DPI acceptance remains explicitly open.
+
+## Local complete release bundle
+
+`New-IndependentReleaseBundle.ps1` prepares a candidate outside the checkout on local NTFS. It takes the exact candidate commit, release version, canonical pinned HTTPS directory URL, pre-provisioned publisher certificate thumbprint and a directory of reviewed application/dependency notices. It exports and builds the scoped committed source, retrieves the pinned upstream wimlib material, creates one signed package and one configured launcher per requested architecture, signs the complete bundle inventory, and verifies it before moving the finished bundle to its new output path. No private key is exported. The private signing workspace and upstream binary ZIP do not become distribution files. The source inventory contains file identities and hashes, not the legacy source tree.
+
+Run with PowerShell 7 on Windows with the .NET 11 SDK and Git. For example, substitute the actual reviewed inputs in:
+
+```powershell
+./independent-release/New-IndependentReleaseBundle.ps1 -Repository C:\src\DISM-GUI -Commit <candidate-sha> -Version <version> -FeedBase <canonical-https-directory-url> -CertificateThumbprint <publisher-thumbprint> -ApplicationNoticesDirectory C:\ReleaseInputs\Notices -OutputDirectory C:\ReleaseCandidates\Independent-<version>
+```
+
+The bundle has `feed/<architecture>/release.json`, `release.sig` and the signed archive for each architecture, plus `launchers/<architecture>/DISM GUI Launcher.exe`, public publisher material, a scoped source inventory and signed `bundle.json` / `bundle.sig`. The launchers embed the pinned public key, initial release version and feed base, with the verified automatic update mode enabled. Deploy the feed separately only after review. Authenticate the launcher in the distribution channel. Bundle verification requires the separately trusted public certificate supplied outside the bundle:
+
+```powershell
+./independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory C:\ReleaseCandidates\Independent-<version> -TrustedPublisherCertificate C:\ReleaseInputs\TrustedPublisher.cer
+```
+
+The verifier checks the publisher signature, every bundle file length and SHA-256, exact file set, source commit identity, all per-architecture manifest signatures and signed ZIP hashes. It rejects changed launcher bytes and unlisted files. The signed bundle records the actual Authenticode statuses for review. Its publisher signature does not establish Windows Authenticode trust, redistribution rights or publication authorization. CI uses a disposable non-exportable certificate and an invalid example feed origin, verifies all three packages and exercises a real x64 install. Only the verification report is uploaded. A successful CI result is required before stating that the complete bundle preparation path passes.

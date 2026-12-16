@@ -22,7 +22,7 @@ function Get-GitHubJson([string]$Path) {
 }
 $null = Get-GitHubJson "/commits/$Commit"
 $required = @(
-    @{File='independent-net11.yml';Name='Independent build';Jobs=@('^independent \(win-x86\)$','^independent \(win-x64\)$','^independent \(win-arm64\)$')},
+    @{File='independent-net11.yml';Name='Independent build';Jobs=@('^independent \(win-x86\)$','^independent \(win-x64\)$','^independent \(win-arm64\)$','^bundle$')},
     @{File='independent-native-smoke.yml';Name='Native Windows smoke and update';Jobs=@('^native \(win-x86,','^native \(win-x64,','^native \(win-arm64,')},
     @{File='independent-source-review.yml';Name='Isolated source build';Jobs=@('^isolated \(win-x86\)$','^isolated \(win-x64\)$','^isolated \(win-arm64\)$')},
     @{File='independent-wimlib-materials.yml';Name='Upstream wimlib materials';Jobs=@('^materials \(x86\)$','^materials \(x64\)$','^materials \(arm64\)$')},
