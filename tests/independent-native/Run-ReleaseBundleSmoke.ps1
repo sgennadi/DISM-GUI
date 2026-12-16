@@ -11,6 +11,7 @@ try {
 } finally { $identity.Dispose() }
 # Reuse the bounded certificate-store utility tested by the HTTPS fixture.
 . (Join-Path $PSScriptRoot 'Run-HttpsLauncherSmoke.ps1')
+. (Join-Path $PSScriptRoot 'Run-TimestampBundleSmoke.ps1')
 $report = [IO.Path]::GetFullPath($ReportDirectory)
 New-Item -ItemType Directory -Path $report | Out-Null
 $work = Join-Path $env:RUNNER_TEMP ('release-bundle-smoke-' + [guid]::NewGuid().ToString('N'))
@@ -55,7 +56,7 @@ $thumb = $null
 $rootThumb = $null
 $rootTrustAttempted = $false
 $codeThumb = $null
-$state = [ordered]@{commit=$env:GITHUB_SHA;result='FAIL';packages=@();filesVerified=0;signaturesVerified=0;wrongPublisherRejected=$false;changedLauncherRejected=$false;extraFileRejected=$false;actualInstall=$false;fixtureKeyDeleted=$false;authenticodeVerified=0;timestampRequiredRejected=$false;wrongAuthenticodePublisherRejected=$false;authenticodeFixtureRemoved=$false;error=$null}
+$state = [ordered]@{commit=$env:GITHUB_SHA;result='FAIL';packages=@();filesVerified=0;signaturesVerified=0;wrongPublisherRejected=$false;changedLauncherRejected=$false;extraFileRejected=$false;actualInstall=$false;fixtureKeyDeleted=$false;authenticodeVerified=0;timestampRequiredRejected=$false;wrongAuthenticodePublisherRejected=$false;authenticodeFixtureRemoved=$false;timestampedAuthenticodeVerified=0;timestampRequests=0;timestampedActualInstall=$false;timestampFixtureTrustRemoved=$false;timestampFixtureKeysRemoved=$false;error=$null}
 try {
     $created = New-SelfSignedCertificate -Type Custom -Subject ('CN=DISM GUI CI bundle ' + [guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 -KeyUsage DigitalSignature -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddDays(1))
     $thumb = [string]$created.Thumbprint
@@ -149,6 +150,8 @@ try {
     Invoke-Launcher $testExe @('--status') '^CONFIRMED\|x64\|1\.2\.3$'
     Invoke-Launcher $testExe @('--health') '^HEALTHY\|1\.2\.3\|[0-9]+$'
     $state.actualInstall = $true
+    Invoke-CiTimestampBundleSmoke -Work $work -PublisherThumbprint $thumb -CodeThumbprint $codeThumb -TrustedPublisher $trusted -SignTool $signTool -Notice $notice -State $state
+    if (-not $state.timestampFixtureTrustRemoved -or -not $state.timestampFixtureKeysRemoved) { throw 'Timestamp fixture cleanup not confirmed.' }
     $state.result = 'PASS'
     Write-Host 'PASS: exact-commit three-architecture bundle, six Authenticode signatures, public trust, tamper refusal and real x64 installation.'
 } catch {

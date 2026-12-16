@@ -36,6 +36,36 @@ function Get-IndependentAuthenticodeEvidence {
     }
 }
 
+function Invoke-IndependentSignTool([string]$Tool,[string[]]$Arguments) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Tool)
+    $info.WorkingDirectory = [IO.Path]::GetDirectoryName($Tool)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
+    $process = [Diagnostics.Process]::new()
+    $process.StartInfo = $info
+    $started = $false
+    try {
+        if (-not $process.Start()) { throw 'Cannot start SignTool.' }
+        $started = $true
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (-not $process.WaitForExit(180000)) { throw 'SignTool operation timed out.' }
+        if (-not $stdout.Wait(10000) -or -not $stderr.Wait(10000)) { throw 'SignTool output timed out.' }
+        if ($stdout.Result.Length -gt 0) { Write-Host $stdout.Result }
+        if ($stderr.Result.Length -gt 0) { Write-Host $stderr.Result }
+        if ($process.ExitCode -ne 0) { throw "SignTool operation failed: $($process.ExitCode)" }
+    } finally {
+        if ($started -and -not $process.HasExited) {
+            $process.Kill($true)
+            if (-not $process.WaitForExit(10000)) { throw 'SignTool did not terminate.' }
+        }
+        $process.Dispose()
+    }
+}
+
 function Set-IndependentAuthenticodeSignature {
     [CmdletBinding()]
     param(
@@ -66,13 +96,11 @@ function Set-IndependentAuthenticodeSignature {
         $signArgs = @('sign','/s','My','/sha1',$CertificateThumbprint,'/fd','SHA256','/d','DISM GUI Independent')
         if ($timestamped) { $signArgs += @('/tr',$TimestampServer,'/td','SHA256') }
         $signArgs += $path
-        & $tool @signArgs | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "SignTool signing failed: $LASTEXITCODE" }
+        Invoke-IndependentSignTool $tool $signArgs
         $verifyArgs = @('verify','/pa','/all')
         if ($timestamped) { $verifyArgs += '/tw' }
         $verifyArgs += $path
-        & $tool @verifyArgs | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed: $LASTEXITCODE" }
+        Invoke-IndependentSignTool $tool $verifyArgs
         Get-IndependentAuthenticodeEvidence -Executable $path -ExpectedThumbprint $CertificateThumbprint -RequireTimestamp:$timestamped
     } finally { $cert.Dispose() }
 }
