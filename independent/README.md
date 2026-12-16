@@ -194,3 +194,7 @@ CI 49465332256, 49465332262 and 49465332443 passed build, native and upstream wi
 ### Windows certificate-store signing trial
 
 The launcher acceptance now creates a uniquely named, non-exportable RSA-3072 CNG key in the disposable test identity's personal certificate store. Both valid packages are produced using the existing certificate-thumbprint signing script; the pinned test launcher's public key is exported through the production public-key script. The test verifies manifest signatures, publisher fingerprints, authentication, actual update and rollback checks, then removes the exact fixture certificate and key. No trust root, production signing credential or release asset is installed or published. An actual successful test run is required before reporting that the certificate-store path passes.
+
+### High-DPI viewport regression
+
+The real 168-DPI run [49763127162](https://github.com/sgennadi/DISM-GUI/actions/runs/49763127162) exposed 17 clipped actionable controls across the seven windows. The artifacts showed the right-hand Driver Studio controls outside the compact viewport. Single-column TableLayoutPanels now explicitly allocate 100% of the available width instead of using the default automatically sized column. The layout diagnostic additionally checks that the layout containers fit their own parents. Real 96- and 168-DPI regression results are required to confirm the fix.

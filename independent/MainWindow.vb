@@ -32,6 +32,7 @@ Namespace IndependentDismGui
             AutoScaleMode = AutoScaleMode.Dpi
 
             Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(8)}
+            root.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.Percent, 100))

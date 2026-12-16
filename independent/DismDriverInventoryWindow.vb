@@ -34,6 +34,7 @@ Namespace IndependentDismGui
             Size = New Size(1200, 700)
             MinimumSize = New Size(640, 400)
             Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(8)}
+            layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))

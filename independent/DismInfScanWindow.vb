@@ -49,6 +49,7 @@ Namespace IndependentDismGui
             Size = New Size(1120, 700)
             MinimumSize = New Size(640, 400)
             Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 7, .Padding = New Padding(8)}
+            layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
@@ -414,10 +415,11 @@ Namespace IndependentDismGui
             Dim warning = "Stage " & selected.Length & " selected packages into this mounted image?" & Environment.NewLine & target.ImagePath & Environment.NewLine & "Index " & target.ImageIndex & " | " & target.MountPath & Environment.NewLine & Environment.NewLine & "Source file hashes and trust must match the scan. After each write, the published INF and required DriverStore INF/CAT/payload bytes must match the reviewed package. A failed verification stops the batch. Mixed OEM folders and CopyINF graphs use isolated copies containing only independently reviewed catalog members. Missing dependencies may cause DISM to fail. Device and OS compatibility are not established. Use only a trusted driver repository. Existing drivers will not be removed. Changes are NOT committed automatically. Stop takes effect between packages; earlier changes remain staged." & Environment.NewLine & Environment.NewLine & String.Join(Environment.NewLine, names)
             Using review As New Form() With {.Text = "Review driver integration", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(800, 540), .MinimumSize = New Size(520, 340)}
                 Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 2, .Padding = New Padding(12)}
+                layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
                 layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 Dim details As New TextBox() With {.Dock = DockStyle.Fill, .ReadOnly = True, .Multiline = True, .ScrollBars = ScrollBars.Both, .Text = warning}
-                Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .FlowDirection = FlowDirection.RightToLeft}
+                Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .FlowDirection = FlowDirection.RightToLeft}
                 Dim cancel As New Button() With {.Text = "Cancel", .AutoSize = True, .DialogResult = DialogResult.Cancel}
                 Dim confirm As New Button() With {.Text = "Add drivers", .AutoSize = True, .DialogResult = DialogResult.OK}
                 actions.Controls.Add(cancel)
@@ -489,6 +491,7 @@ Namespace IndependentDismGui
         Private Sub ShowStageReport(report As DismDriverStageResult)
             Using dialog As New Form() With {.Text = "Driver integration report", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(1000, 620), .MinimumSize = New Size(600, 400)}
                 Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(12)}
+                layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
@@ -592,6 +595,7 @@ Namespace IndependentDismGui
         Private Sub ShowPackageAudit(item As DismInfCandidate, report As DismPackageAuditResult, Optional scanSnapshot As Boolean = False)
             Using dialog As New Form() With {.Text = "Driver Studio - Package audit", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(1120, 650), .MinimumSize = New Size(640, 420)}
                 Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 4, .Padding = New Padding(12)}
+                layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))

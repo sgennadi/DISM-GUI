@@ -30,6 +30,7 @@ Namespace IndependentDismGui
             Size = New Size(1100, 680)
 
             Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(12)}
+            layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
@@ -46,7 +47,7 @@ Namespace IndependentDismGui
             pick.Controls.Add(leftIndex, 1, 0)
             pick.Controls.Add(New Label() With {.Text = "Right index", .AutoSize = True, .Anchor = AnchorStyles.Left}, 2, 0)
             pick.Controls.Add(rightIndex, 3, 0)
-            Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
             commands.Controls.Add(swapButton)
             commands.Controls.Add(browseLeft)
             commands.Controls.Add(browseRight)

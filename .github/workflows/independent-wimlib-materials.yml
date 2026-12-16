@@ -2,13 +2,14 @@ name: Independent wimlib release materials (non-release)
 on:
   push:
     branches: [feature/independent-net11-reimplementation]
+    # The release readiness report requires every gate on the same commit.
     paths:
-      - 'tests/independent-display/**'
-      - '.github/workflows/independent-display-discovery.yml'
+      - 'independent/**'
+      - 'independent-launcher/**'
       - 'independent-release/**'
-      - 'independent/WimLibBridge.vb'
-      - 'tests/independent-native/Run-WindowsVmAcceptance.ps1'
-      - '.github/workflows/independent-wimlib-materials.yml'
+      - 'tests/independent-native/**'
+      - 'tests/independent-display/**'
+      - '.github/workflows/independent-*.yml'
   workflow_dispatch:
 permissions:
   contents: read

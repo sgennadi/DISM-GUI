@@ -2,25 +2,14 @@ name: Independent real Windows servicing VM acceptance
 on:
   push:
     branches: [feature/independent-net11-reimplementation]
+    # The release readiness report requires every gate on the same commit.
     paths:
+      - 'independent/**'
+      - 'independent-launcher/**'
+      - 'independent-release/**'
+      - 'tests/independent-native/**'
       - 'tests/independent-display/**'
-      - '.github/workflows/independent-display-discovery.yml'
-      - '.github/workflows/independent-windows-vm-acceptance.yml'
-      - 'tests/independent-native/Run-WindowsVmAcceptance.ps1'
-      - 'tests/independent-native/Find-Arm64OemCopyInf.ps1'
-      - 'tests/independent-native/NativeSmoke.vbproj'
-      - 'independent/DismDriverComparison.vb'
-      - 'independent/DismNativeInventory.vb'
-      - 'tests/independent-native/DismOfflineDriverTest.vb'
-      - 'independent/DismDriverInventory.vb'
-      - 'independent/DismInfScan.vb'
-      - 'independent/DismMountLifecycle.vb'
-      - 'independent/DismDriverAdd.vb'
-      - 'independent/DismMountedInf.vb'
-      - 'independent/DismInfDependencyAudit.vb'
-      - 'independent/DismCopyInfGraph.vb'
-      - 'independent/DismCatalogTrust.vb'
-      - 'independent/DismDriverPackageAudit.vb'
+      - '.github/workflows/independent-*.yml'
   workflow_dispatch:
 permissions:
   contents: read

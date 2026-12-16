@@ -41,6 +41,7 @@ Namespace IndependentDismGui
             Size = New Size(1160, 730)
 
             Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(12)}
+            layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
@@ -48,7 +49,7 @@ Namespace IndependentDismGui
             layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             Dim caption As New Label() With {.Text = "Index " & left & " vs " & right & " - read-only path and attribute comparison", .AutoSize = True}
             layout.Controls.Add(caption, 0, 0)
-            Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            Dim commands As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
             commands.Controls.Add(recursiveBox)
             commands.Controls.Add(scanButton)
             commands.Controls.Add(cancelOperationButton)
@@ -241,6 +242,7 @@ Namespace IndependentDismGui
         Private Sub ShowBatchReport(result As WimBatchHashResult)
             Using dialog As New Form() With {.Text = "WIM 360 - Selected SHA-256 results", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(1200, 620), .MinimumSize = New Size(700, 400)}
                 Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(12)}
+                layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))

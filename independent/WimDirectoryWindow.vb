@@ -39,14 +39,16 @@ Namespace IndependentDismGui
             StartPosition = FormStartPosition.CenterParent
             AutoScaleMode = AutoScaleMode.Dpi
             Dim root As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 5, .Padding = New Padding(12)}
+            root.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             root.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             Dim navigation As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .ColumnCount = 1, .RowCount = 2}
+            navigation.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             navigation.Controls.Add(address, 0, 0)
-            Dim toolbar As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            Dim toolbar As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
             toolbar.Controls.Add(upButton)
             toolbar.Controls.Add(reloadButton)
             toolbar.Controls.Add(hashButton)

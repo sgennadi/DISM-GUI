@@ -44,6 +44,7 @@ Namespace IndependentDismGui
             sourceBox.Text = source
 
             Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 7, .Padding = New Padding(12)}
+            layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
             For i As Integer = 0 To 2
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
             Next
@@ -53,7 +54,7 @@ Namespace IndependentDismGui
             Next
             layout.Controls.Add(PathRow("Source WIM", sourceBox, sourceButton), 0, 0)
             layout.Controls.Add(PathRow("Mount folder", folderBox, folderButton), 0, 1)
-            Dim options As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            Dim options As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
             options.Controls.Add(New Label() With {.Text = "Index", .AutoSize = True, .Margin = New Padding(3, 7, 3, 3)})
             options.Controls.Add(indexBox)
             options.Controls.Add(readOnlyBox)
@@ -71,7 +72,7 @@ Namespace IndependentDismGui
             grid.Columns(1).FillWeight = 155
             grid.Columns(2).FillWeight = 35
             layout.Controls.Add(grid, 0, 3)
-            Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .WrapContents = True}
+            Dim actions As New FlowLayoutPanel() With {.Dock = DockStyle.Fill, .AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .WrapContents = True}
             For Each button In New Button() {refreshButton, driversButton, saveButton, unmountButton, discardButton, remountButton, cleanupButton}
                 actions.Controls.Add(button)
             Next
@@ -249,12 +250,13 @@ Namespace IndependentDismGui
             Dim warning = "Machine-wide cleanup. DISM may discard unrecoverable mount state and unsaved changes. This is not a repair or commit operation." & Environment.NewLine & Environment.NewLine & String.Join(Environment.NewLine, lines)
             Using review As New Form() With {.Text = "Review invalid mount cleanup", .StartPosition = FormStartPosition.CenterParent, .AutoScaleMode = AutoScaleMode.Dpi, .Size = New Size(840, 480), .MinimumSize = New Size(540, 320)}
                 Dim layout As New TableLayoutPanel() With {.Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(12)}
+                layout.ColumnStyles.Add(New ColumnStyle(SizeType.Percent, 100.0F))
                 layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
                 Dim details As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False, .Text = warning}
                 Dim acknowledge As New CheckBox() With {.Text = "I understand cleanup is machine-wide and may lose unsaved changes.", .AutoSize = True}
-                Dim buttons As New FlowLayoutPanel() With {.AutoSize = True, .Dock = DockStyle.Fill, .FlowDirection = FlowDirection.RightToLeft}
+                Dim buttons As New FlowLayoutPanel() With {.AutoSize = True, .AutoSizeMode = AutoSizeMode.GrowAndShrink, .Dock = DockStyle.Fill, .FlowDirection = FlowDirection.RightToLeft}
                 Dim cancel As New Button() With {.Text = "Cancel", .AutoSize = True, .DialogResult = DialogResult.Cancel}
                 Dim confirm As New Button() With {.Text = "Run cleanup", .AutoSize = True, .DialogResult = DialogResult.OK, .Enabled = False}
                 AddHandler acknowledge.CheckedChanged, Sub(s, ev) confirm.Enabled = acknowledge.Checked

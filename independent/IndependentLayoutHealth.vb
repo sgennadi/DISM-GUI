@@ -51,6 +51,14 @@ Namespace IndependentDismGui
                     ' Native/composite controls own internal children (scrollbars,
                     ' editing widgets, spinner buttons). Do not measure those.
                 Else
+                    ' A docked layout container can itself exceed the viewport.
+                    ' Checking only its children would miss a clipped last button
+                    ' even if each child fits inside that oversized container.
+                    If TypeOf child Is TableLayoutPanel OrElse TypeOf child Is FlowLayoutPanel Then
+                        Dim allowed = parent.ClientRectangle
+                        allowed.Inflate(Pixels(3, dpi), Pixels(3, dpi))
+                        If child.Width <= 0 OrElse child.Height <= 0 OrElse Not allowed.Contains(child.Bounds) Then failures.Add("Layout container outside parent: " & child.GetType().Name & " " & child.Bounds.ToString())
+                    End If
                     CheckControls(child, dpi, failures, count)
                 End If
             Next
