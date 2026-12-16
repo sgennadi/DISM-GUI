@@ -198,3 +198,7 @@ The launcher acceptance now creates a uniquely named, non-exportable RSA-3072 CN
 ### High-DPI viewport regression
 
 The real 168-DPI run [49763127162](https://github.com/sgennadi/DISM-GUI/actions/runs/49763127162) exposed 17 clipped actionable controls across the seven windows. The artifacts showed the right-hand Driver Studio controls outside the compact viewport. Single-column TableLayoutPanels now explicitly allocate 100% of the available width instead of using the default automatically sized column. The layout diagnostic additionally checks that the layout containers fit their own parents. Real 96- and 168-DPI regression results are required to confirm the fix.
+
+### Taller hosted display mode trial
+
+The verified 175% run [49764430453](https://github.com/sgennadi/DISM-GUI/actions/runs/49764430453) passed all fourteen renders at 168 DPI on x86, x64 and ARM64, with zero clipped controls or layout containers. Its hosted virtual display also offered 1600x1200. The next probe tries that taller standard mode (and larger available modes) before 1920x1080, since Windows might offer 200% at a different aspect ratio. It still requires actual native 192 DPI; neither selecting a resolution nor selecting a scale is sufficient.

@@ -109,15 +109,20 @@ try {
     $scale = Read-Options $window 'Scale' @('^200\s*%(\s*\(Recommended\))?$') ([bool]$Attempt200)
     $state.options += $scale
     if ($Attempt200 -and -not $scale.selected) {
-        # Select only a standard resolution actually offered by Settings.
-        # On the disposable runner, prefer 4K, then 1440p, then 1080p.
-        $resolution = Read-Options $window 'Resolution' @(
+        # Select only standard resolutions actually offered by Settings.
+        # A taller 1600x1200 mode may offer a larger scale than 1920x1080.
+        # Try each mode independently and stop once 200% is really offered.
+        foreach ($preference in @(
             '^3840\s*[x\u00d7]\s*2160(\s*\(Recommended\))?$',
             '^2560\s*[x\u00d7]\s*1440(\s*\(Recommended\))?$',
+            '^1920\s*[x\u00d7]\s*1200(\s*\(Recommended\))?$',
+            '^1600\s*[x\u00d7]\s*1200(\s*\(Recommended\))?$',
             '^1920\s*[x\u00d7]\s*1080(\s*\(Recommended\))?$'
-        ) $true
-        $state.options += $resolution
-        if ($resolution.selected) {
+        )) {
+            if ($null -eq $window) { break }
+            $resolution = Read-Options $window 'Resolution' @($preference) $true
+            $state.options += $resolution
+            if (-not $resolution.selected) { continue }
             for ($i=0; $i -lt 8; $i++) {
                 Start-Sleep -Milliseconds 500
                 $window = Find-Settings
@@ -133,6 +138,7 @@ try {
             if ($null -ne $window) {
                 $scale = Read-Options $window 'Scale' @('^200\s*%(\s*\(Recommended\))?$') $true
                 $state.options += $scale
+                if ($scale.selected) { break }
             }
         }
     } elseif (-not $Attempt200) {

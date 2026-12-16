@@ -290,7 +290,7 @@ if ($required -ne 192 -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIR
         if (-not $probeStarted) { throw 'Display probe did not start.' }
         $probeOutput = $probe.StandardOutput.ReadToEndAsync()
         $probeError = $probe.StandardError.ReadToEndAsync()
-        if (-not $probe.WaitForExit(90000)) { throw 'Hosted display Settings probe timed out.' }
+        if (-not $probe.WaitForExit(120000)) { throw 'Hosted display Settings probe timed out.' }
         if (-not $probeOutput.Wait(10000) -or -not $probeError.Wait(10000)) { throw 'Hosted display probe output timed out.' }
         Write-Host $probeOutput.Result
         if ($probe.ExitCode -ne 0) { throw "Display Settings probe exit=$($probe.ExitCode): $($probeError.Result)" }
