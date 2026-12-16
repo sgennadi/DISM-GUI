@@ -1,11 +1,16 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$BundleDirectory,
-    [Parameter(Mandatory)][string]$TrustedPublisherCertificate
+    [Parameter(Mandatory)][string]$TrustedPublisherCertificate,
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$ExpectedAuthenticodeThumbprint,
+    [switch]$RequireTimestampedAuthenticode
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Use PowerShell 7+ on Windows.' }
+$verifyAuthenticode = -not [string]::IsNullOrWhiteSpace($ExpectedAuthenticodeThumbprint)
+if ($RequireTimestampedAuthenticode -and -not $verifyAuthenticode) { throw 'An independently trusted Authenticode thumbprint is required.' }
+if ($verifyAuthenticode) { Import-Module (Join-Path $PSScriptRoot 'IndependentAuthenticode.psm1') -Force; Add-Type -AssemblyName System.IO.Compression.FileSystem }
 function LocalPath([string]$Path) {
     if (-not [IO.Path]::IsPathFullyQualified($Path) -or $Path.StartsWith('\\',[StringComparison]::Ordinal)) { throw 'Use absolute local bundle paths.' }
     [IO.Path]::GetFullPath($Path)
@@ -25,6 +30,59 @@ function Read-BoundedFile([string]$Path,[int]$Maximum) {
         }
         return ,$bytes
     } finally { $stream.Dispose() }
+}
+function New-PrivateReviewDirectory {
+    $parent = [IO.DirectoryInfo]::new([IO.Path]::GetTempPath())
+    $ancestor = $parent
+    while ($null -ne $ancestor) {
+        if (-not $ancestor.Exists -or ($ancestor.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'Invalid Authenticode review directory.' }
+        $ancestor = $ancestor.Parent
+    }
+    $path = Join-Path $parent.FullName ('independent-authenticode-review-' + [guid]::NewGuid().ToString('N'))
+    $security = [Security.AccessControl.DirectorySecurity]::new()
+    $security.SetAccessRuleProtection($true,$false)
+    $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
+    try {
+        foreach ($sid in @($identity.User,[Security.Principal.SecurityIdentifier]::new('S-1-5-18'),[Security.Principal.SecurityIdentifier]::new('S-1-5-32-544'))) {
+            $rule = [Security.AccessControl.FileSystemAccessRule]::new($sid,'FullControl','ContainerInherit,ObjectInherit','None','Allow')
+            $security.AddAccessRule($rule)
+        }
+        [IO.FileSystemAclExtensions]::CreateDirectory($security,$path) | Out-Null
+    } finally { $identity.Dispose() }
+    $path
+}
+function Compare-AuthenticodeEvidence($Actual,$Recorded) {
+    if ($Actual.status -cne $Recorded.status -or $Actual.signerThumbprint -cne $Recorded.signerThumbprint -or $Actual.timestampPresent -ne $Recorded.timestampPresent -or $Actual.timestampSignerThumbprint -cne $Recorded.timestampSignerThumbprint -or $Actual.sha256 -cne $Recorded.sha256) { throw 'Executable Authenticode evidence differs from the signed bundle inventory.' }
+}
+function Get-ArchivedGuiEvidence([string]$ArchivePath) {
+    $folder = New-PrivateReviewDirectory
+    $destination = Join-Path $folder 'DISM GUI Independent.exe'
+    try {
+        $archive = [IO.Compression.ZipFile]::OpenRead($ArchivePath)
+        try {
+            $entries = @($archive.Entries | Where-Object { $_.FullName -ieq 'DISM GUI Independent.exe' })
+            if ($entries.Count -ne 1 -or $entries[0].FullName -cne 'DISM GUI Independent.exe' -or $entries[0].Length -lt 1 -or $entries[0].Length -gt 1073741824) { throw 'Unexpected signed GUI archive entry.' }
+            $inputStream = $entries[0].Open()
+            try {
+                $output = [IO.FileStream]::new($destination,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
+                try {
+                    $remaining = $entries[0].Length
+                    $buffer = [byte[]]::new(65536)
+                    while ($remaining -gt 0) {
+                        $count = $inputStream.Read($buffer,0,[int][Math]::Min([long]$buffer.Length,$remaining))
+                        if ($count -eq 0) { throw 'Truncated GUI archive entry.' }
+                        $output.Write($buffer,0,$count); $remaining -= $count
+                    }
+                    if ($inputStream.ReadByte() -ne -1) { throw 'Oversized GUI archive entry.' }
+                    $output.Flush($true)
+                } finally { $output.Dispose() }
+            } finally { $inputStream.Dispose() }
+        } finally { $archive.Dispose() }
+        Get-IndependentAuthenticodeEvidence -Executable $destination -ExpectedThumbprint $ExpectedAuthenticodeThumbprint -RequireTimestamp:$verifyTimestamp
+    } finally {
+        if ([IO.File]::Exists($destination)) { [IO.File]::Delete($destination) }
+        [IO.Directory]::Delete($folder,$false)
+    }
 }
 $root = [IO.Path]::TrimEndingDirectorySeparator((LocalPath $BundleDirectory))
 $trustedFile = LocalPath $TrustedPublisherCertificate
@@ -52,6 +110,13 @@ try {
     if ($version.Build -lt 0 -or $version.Revision -ne -1 -or $version.ToString(3) -cne $data.version) { throw 'Invalid bundle version.' }
     $architectures = @($data.architectures)
     if ($architectures.Count -lt 1 -or $architectures.Count -gt 3 -or @($architectures | Sort-Object -Unique).Count -ne $architectures.Count) { throw 'Invalid bundle architecture set.' }
+    $verifyTimestamp = $false
+    if ($verifyAuthenticode) {
+        if ($null -eq $data.PSObject.Properties['authenticodeMode'] -or $data.authenticodeMode -cnotin @('timestamped','internal-untimestamped') -or $data.authenticodeSigner -ine $ExpectedAuthenticodeThumbprint -or @($data.authenticode).Count -ne $architectures.Count) { throw 'Expected Authenticode publisher not established by bundle manifest.' }
+        if ($RequireTimestampedAuthenticode -and $data.authenticodeMode -cne 'timestamped') { throw 'Timestamped Authenticode bundle required.' }
+        $verifyTimestamp = $data.authenticodeMode -ceq 'timestamped'
+    }
+    $authenticodeCount = 0
     $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     foreach ($name in @('publisher.cer','publisher.spki','source-inventory.json')) { $null = $expected.Add($name) }
     foreach ($arch in $architectures) {
@@ -104,7 +169,16 @@ try {
             if ($row.schema -ne 1 -or $row.product -cne $data.product -or $row.channel -cne 'stable' -or $row.architecture -cne $arch -or $row.version -cne $data.version -or $row.asset -cne $asset) { throw "Feed manifest identity mismatch: $arch" }
             $zip = Join-Path $feed $asset
             if ((Get-Item -LiteralPath $zip).Length -ne $row.bytes -or (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -cne $row.sha256) { throw "Feed archive digest mismatch: $arch" }
+            if ($verifyAuthenticode) {
+                $recorded = @($data.authenticode | Where-Object { $_.architecture -ceq $arch })
+                if ($recorded.Count -ne 1) { throw 'Missing or duplicate executable signature evidence.' }
+                $actualLauncher = Get-IndependentAuthenticodeEvidence -Executable (Join-Path $root "launchers/$arch/DISM GUI Launcher.exe") -ExpectedThumbprint $ExpectedAuthenticodeThumbprint -RequireTimestamp:$verifyTimestamp
+                $actualGui = Get-ArchivedGuiEvidence $zip
+                Compare-AuthenticodeEvidence $actualLauncher $recorded[0].launcher
+                Compare-AuthenticodeEvidence $actualGui $recorded[0].gui
+                $authenticodeCount += 2
+            }
         }
-        [pscustomobject]@{Commit=$data.commit;Version=$data.version;Architectures=$architectures;PublisherSHA256=$fingerprint;FilesVerified=$expected.Count;SignaturesVerified=1+$architectures.Count;ReleaseAuthorized=$false}
+        [pscustomobject]@{Commit=$data.commit;Version=$data.version;Architectures=$architectures;PublisherSHA256=$fingerprint;FilesVerified=$expected.Count;SignaturesVerified=1+$architectures.Count;AuthenticodeVerified=$authenticodeCount;ReleaseAuthorized=$false}
     } finally { foreach ($guard in $locks) { $guard.Dispose() } }
 } finally { $key.Dispose(); $cert.Dispose() }

@@ -45,7 +45,9 @@ function Invoke-Launcher([string]$Exe,[string[]]$Arguments,[string]$Expected) {
 }
 New-PrivateDirectory $work
 $thumb = $null
-$state = [ordered]@{commit=$env:GITHUB_SHA;result='FAIL';packages=@();filesVerified=0;signaturesVerified=0;wrongPublisherRejected=$false;changedLauncherRejected=$false;extraFileRejected=$false;actualInstall=$false;fixtureKeyDeleted=$false;error=$null}
+$rootThumb = $null
+$codeThumb = $null
+$state = [ordered]@{commit=$env:GITHUB_SHA;result='FAIL';packages=@();filesVerified=0;signaturesVerified=0;wrongPublisherRejected=$false;changedLauncherRejected=$false;extraFileRejected=$false;actualInstall=$false;fixtureKeyDeleted=$false;authenticodeVerified=0;timestampRequiredRejected=$false;wrongAuthenticodePublisherRejected=$false;authenticodeFixtureRemoved=$false;error=$null}
 try {
     $created = New-SelfSignedCertificate -Type Custom -Subject ('CN=DISM GUI CI bundle ' + [guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 -KeyUsage DigitalSignature -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddDays(1))
     $thumb = [string]$created.Thumbprint
@@ -54,13 +56,38 @@ try {
     $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$thumb"
     $trusted = Join-Path $work 'trusted-fixture.cer'
     try { [IO.File]::WriteAllBytes($trusted,$cert.RawData) } finally { $cert.Dispose() }
+    # A private test CA and code-signing leaf are scoped to this disposable VM.
+    # The release manifest key remains distinct. No certificate is exported
+    # with a private key, and no signed fixture is published.
+    $rootCert = New-SelfSignedCertificate -Type Custom -Subject ('CN=DISM GUI CI Authenticode root ' + [guid]::NewGuid().ToString('N')) -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 -KeyUsage CertSign,CRLSign -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' -HashAlgorithm SHA256 -TextExtension @('2.5.29.19={critical}{text}ca=1&pathlength=0') -NotAfter ([DateTime]::Now.AddDays(2))
+    $rootThumb = [string]$rootCert.Thumbprint
+    try {
+        $codeCert = New-SelfSignedCertificate -Type CodeSigningCert -Subject ('CN=DISM GUI CI Authenticode ' + [guid]::NewGuid().ToString('N')) -Signer $rootCert -CertStoreLocation 'Cert:\CurrentUser\My' -KeyAlgorithm RSA -KeyLength 3072 -KeyExportPolicy NonExportable -Provider 'Microsoft Software Key Storage Provider' -HashAlgorithm SHA256 -NotAfter ([DateTime]::Now.AddDays(1))
+        try { $codeThumb = [string]$codeCert.Thumbprint } finally { $codeCert.Dispose() }
+        if ($rootThumb -cnotmatch '\A[0-9A-F]{40}\z' -or $codeThumb -cnotmatch '\A[0-9A-F]{40}\z') { throw 'Unexpected Authenticode test identity.' }
+        $rootFile = Join-Path $work 'authenticode-fixture-root.cer'
+        [IO.File]::WriteAllBytes($rootFile,$rootCert.RawData)
+        if (Test-Path -LiteralPath "Cert:\CurrentUser\Root\$rootThumb") { throw 'Unexpected existing fixture trust root.' }
+        Import-Certificate -FilePath $rootFile -CertStoreLocation 'Cert:\CurrentUser\Root' | Out-Null
+    } finally { $rootCert.Dispose() }
+    $sdkBin = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+    $signTool = @(Get-ChildItem -LiteralPath $sdkBin -Directory | Where-Object { $_.Name -match '^10\.0\.[0-9]+\.[0-9]+$' } | Sort-Object { [version]$_.Name } -Descending | ForEach-Object { Join-Path $_.FullName 'x64/signtool.exe' } | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }) | Select-Object -First 1
+    if ([string]::IsNullOrWhiteSpace($signTool)) { throw 'Windows SDK SignTool not installed.' }
     $notice = Join-Path $work 'notices'
     New-Item -ItemType Directory -Path $notice | Out-Null
     [IO.File]::WriteAllText((Join-Path $notice 'CI-FIXTURE-APPLICATION.txt'),'Test inputs only. No production release or redistribution authorization.')
     $bundle = Join-Path $work 'bundle'
-    $result = & ./independent-release/New-IndependentReleaseBundle.ps1 -Repository $env:GITHUB_WORKSPACE -Commit $env:GITHUB_SHA -Version '1.2.3' -FeedBase 'https://example.invalid/independent/' -CertificateThumbprint $thumb -ApplicationNoticesDirectory $notice -OutputDirectory $bundle
-    $verified = & ./independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory $bundle -TrustedPublisherCertificate $trusted
+    $result = & ./independent-release/New-IndependentReleaseBundle.ps1 -Repository $env:GITHUB_WORKSPACE -Commit $env:GITHUB_SHA -Version '1.2.3' -FeedBase 'https://example.invalid/independent/' -CertificateThumbprint $thumb -ApplicationNoticesDirectory $notice -OutputDirectory $bundle -AuthenticodeCertificateThumbprint $codeThumb -AuthenticodeSignToolPath $signTool -AllowUntimestampedAuthenticodeCandidate
+    $verified = & ./independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory $bundle -TrustedPublisherCertificate $trusted -ExpectedAuthenticodeThumbprint $codeThumb
     if ($result.Commit -cne $env:GITHUB_SHA -or $result.Version -cne '1.2.3' -or $verified.FilesVerified -ne 15 -or $verified.SignaturesVerified -ne 4 -or $verified.PublisherSHA256 -cne $result.PublisherSHA256 -or $verified.ReleaseAuthorized) { throw 'Full bundle verification identity mismatch.' }
+    if ($result.AuthenticodeMode -cne 'internal-untimestamped' -or $result.AuthenticodeVerified -ne 6 -or $verified.AuthenticodeVerified -ne 6) { throw 'Six actual Authenticode signatures were not verified.' }
+    $state.authenticodeVerified = $verified.AuthenticodeVerified
+    try { & ./independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory $bundle -TrustedPublisherCertificate $trusted -ExpectedAuthenticodeThumbprint $codeThumb -RequireTimestampedAuthenticode | Out-Null }
+    catch { if ($_.Exception.Message -match 'Timestamped Authenticode bundle required') { $state.timestampRequiredRejected = $true } else { throw } }
+    if (-not $state.timestampRequiredRejected) { throw 'Untimestamped fixture accepted as timestamped.' }
+    try { & ./independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory $bundle -TrustedPublisherCertificate $trusted -ExpectedAuthenticodeThumbprint $thumb | Out-Null }
+    catch { if ($_.Exception.Message -match 'Expected Authenticode publisher not established') { $state.wrongAuthenticodePublisherRejected = $true } else { throw } }
+    if (-not $state.wrongAuthenticodePublisherRejected) { throw 'Wrong Authenticode publisher accepted.' }
     $state.filesVerified = $verified.FilesVerified
     $state.signaturesVerified = $verified.SignaturesVerified
     Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -113,18 +140,41 @@ try {
     Invoke-Launcher $testExe @('--health') '^HEALTHY\|1\.2\.3\|[0-9]+$'
     $state.actualInstall = $true
     $state.result = 'PASS'
-    Write-Host 'PASS: exact-commit three-architecture signed candidate bundle, public trust, tamper refusal and real x64 installation.'
+    Write-Host 'PASS: exact-commit three-architecture bundle, six Authenticode signatures, public trust, tamper refusal and real x64 installation.'
 } catch {
     $state.error = $_.Exception.Message
     throw
 } finally {
     try {
-        if ($thumb -cmatch '\A[0-9A-F]{40}\z') {
-            $certPath = "Cert:\CurrentUser\My\$thumb"
-            Remove-Item -LiteralPath $certPath -DeleteKey -Force
-            $state.fixtureKeyDeleted = -not (Test-Path -LiteralPath $certPath)
-            if (-not $state.fixtureKeyDeleted) { throw 'Fixture certificate/key cleanup failed.' }
+        try {
+            try {
+                if ($rootThumb -cmatch '\A[0-9A-F]{40}\z') {
+                    $rootPath = "Cert:\CurrentUser\Root\$rootThumb"
+                    if (Test-Path -LiteralPath $rootPath) { Remove-Item -LiteralPath $rootPath -Force }
+                }
+            } finally {
+                try {
+                    if ($codeThumb -cmatch '\A[0-9A-F]{40}\z' -and (Test-Path -LiteralPath "Cert:\CurrentUser\My\$codeThumb")) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$codeThumb" -DeleteKey -Force }
+                } finally {
+                    if ($rootThumb -cmatch '\A[0-9A-F]{40}\z' -and (Test-Path -LiteralPath "Cert:\CurrentUser\My\$rootThumb")) { Remove-Item -LiteralPath "Cert:\CurrentUser\My\$rootThumb" -DeleteKey -Force }
+                }
+            }
+            if ($null -ne $codeThumb -and $null -ne $rootThumb) {
+                $state.authenticodeFixtureRemoved = -not ((Test-Path -LiteralPath "Cert:\CurrentUser\Root\$rootThumb") -or (Test-Path -LiteralPath "Cert:\CurrentUser\My\$rootThumb") -or (Test-Path -LiteralPath "Cert:\CurrentUser\My\$codeThumb"))
+                if (-not $state.authenticodeFixtureRemoved) { throw 'Authenticode fixture trust/key cleanup failed.' }
+            }
+        } finally {
+            if ($thumb -cmatch '\A[0-9A-F]{40}\z') {
+                $certPath = "Cert:\CurrentUser\My\$thumb"
+                Remove-Item -LiteralPath $certPath -DeleteKey -Force
+                $state.fixtureKeyDeleted = -not (Test-Path -LiteralPath $certPath)
+                if (-not $state.fixtureKeyDeleted) { throw 'Fixture certificate/key cleanup failed.' }
+            }
         }
+    } catch {
+        $state.result = 'FAIL'
+        $state.error = $_.Exception.Message
+        throw
     } finally {
         $state | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $report 'bundle-review.json') -Encoding utf8
     }

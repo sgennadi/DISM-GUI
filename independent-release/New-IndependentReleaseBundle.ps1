@@ -7,12 +7,22 @@ param(
     [Parameter(Mandatory)][ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$CertificateThumbprint,
     [Parameter(Mandatory)][string]$ApplicationNoticesDirectory,
     [Parameter(Mandatory)][string]$OutputDirectory,
-    [ValidateSet('x86','x64','arm64')][string[]]$Architecture = @('x86','x64','arm64')
+    [ValidateSet('x86','x64','arm64')][string[]]$Architecture = @('x86','x64','arm64'),
+    [ValidatePattern('\A[0-9a-fA-F]{40}\z')][string]$AuthenticodeCertificateThumbprint,
+    [string]$AuthenticodeSignToolPath,
+    [string]$AuthenticodeTimestampServer,
+    [switch]$AllowUntimestampedAuthenticodeCandidate
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if (-not $IsWindows) { throw 'Use PowerShell 7+ on Windows.' }
+$authenticodeRequested = -not [string]::IsNullOrWhiteSpace($AuthenticodeCertificateThumbprint)
+$timestampRequested = -not [string]::IsNullOrWhiteSpace($AuthenticodeTimestampServer)
+if ($authenticodeRequested) {
+    if ($AuthenticodeCertificateThumbprint -ieq $CertificateThumbprint -or [string]::IsNullOrWhiteSpace($AuthenticodeSignToolPath) -or $timestampRequested -eq $AllowUntimestampedAuthenticodeCandidate.IsPresent) { throw 'Use a separate code-signing certificate, SDK SignTool and timestamp server or explicit internal candidate mode.' }
+} elseif (-not [string]::IsNullOrWhiteSpace($AuthenticodeSignToolPath) -or $timestampRequested -or $AllowUntimestampedAuthenticodeCandidate) { throw 'Incomplete Authenticode signing configuration.' }
+$authenticodeMode = if ($timestampRequested) { 'timestamped' } elseif ($authenticodeRequested) { 'internal-untimestamped' } else { 'not-requested' }
 $parsed = [version]::Parse($Version)
 if ($parsed.Build -lt 0 -or $parsed.Revision -ne -1 -or $parsed.ToString(3) -cne $Version) { throw 'Expected canonical major.minor.patch release version.' }
 $uri = $null
@@ -107,6 +117,9 @@ try {
     $runningScript = [IO.File]::ReadAllText($PSCommandPath).Replace("`r`n","`n")
     $committedScript = [IO.File]::ReadAllText((Join-Path $releaseTools 'New-IndependentReleaseBundle.ps1')).Replace("`r`n","`n")
     if ($runningScript -cne $committedScript) { throw 'Run the bundle builder from the exact candidate commit.' }
+    if ($authenticodeRequested) {
+        Import-Module (Join-Path $releaseTools 'IndependentAuthenticode.psm1') -Force
+    }
     $bundle = Join-Path $work 'bundle'
     New-PrivateDirectory $bundle
     $trustedCert = Join-Path $work 'trusted-publisher.cer'
@@ -132,6 +145,10 @@ try {
             $materials = Join-Path $work "materials-$arch"
             & (Join-Path $releaseTools 'Get-WimlibReleaseMaterials.ps1') -Architecture $arch -OutputDirectory $materials -RetainVerifiedBinary | Out-Host
             dotnet publish independent/DismGui.Independent.vbproj -c Release -r $rid --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false "-p:Version=$Version" -p:ContinuousIntegrationBuild=true -o $gui | Out-Host
+            $guiExe = Join-Path $gui 'DISM GUI Independent.exe'
+            $guiEvidence = if ($authenticodeRequested) {
+                Set-IndependentAuthenticodeSignature -Executable $guiExe -CertificateThumbprint $AuthenticodeCertificateThumbprint -SignToolPath $AuthenticodeSignToolPath -TimestampServer $AuthenticodeTimestampServer -AllowUntimestampedCandidate:$AllowUntimestampedAuthenticodeCandidate
+            } else { [pscustomobject]@{status=(Get-AuthenticodeSignature -LiteralPath $guiExe).Status.ToString()} }
             $native = Join-Path $gui "native/$arch"
             New-Item -ItemType Directory -Path $native -Force | Out-Null
             foreach ($dll in Get-ChildItem -LiteralPath (Join-Path $materials "native/$arch") -File -Filter '*.dll') { Copy-NewLockedFile $dll.FullName (Join-Path $native $dll.Name) 8388608 }
@@ -141,26 +158,34 @@ try {
             if ($package.Version -cne $Version -or $package.Architecture -cne $arch -or $package.PublisherKeySHA256 -cne $publisherHash) { throw 'Unexpected signed package identity.' }
             dotnet publish independent-launcher/IndependentLauncher.vbproj -c Release -r $rid --self-contained true -p:PublishSingleFile=true -p:PublishReadyToRun=false "-p:Version=$Version" -p:ContinuousIntegrationBuild=true "-p:IndependentPublisherKeyFile=$spki" "-p:IndependentInitialRelease=$Version" "-p:IndependentFeedBase=$FeedBase" -p:IndependentAutoUpdate=true -o $launcher | Out-Host
             $launcherExe = Join-Path $launcher 'DISM GUI Launcher.exe'
+            $launcherEvidence = if ($authenticodeRequested) {
+                Set-IndependentAuthenticodeSignature -Executable $launcherExe -CertificateThumbprint $AuthenticodeCertificateThumbprint -SignToolPath $AuthenticodeSignToolPath -TimestampServer $AuthenticodeTimestampServer -AllowUntimestampedCandidate:$AllowUntimestampedAuthenticodeCandidate
+            } else { [pscustomobject]@{status=(Get-AuthenticodeSignature -LiteralPath $launcherExe).Status.ToString()} }
             Assert-LauncherPE $launcherExe $arch
             $destination = Join-Path $launcherRoot $arch
             New-Item -ItemType Directory -Path $destination | Out-Null
             Copy-NewLockedFile $launcherExe (Join-Path $destination 'DISM GUI Launcher.exe') 1073741824
-            $authenticode.Add([ordered]@{architecture=$arch;gui=(Get-AuthenticodeSignature -LiteralPath (Join-Path $gui 'DISM GUI Independent.exe')).Status.ToString();launcher=(Get-AuthenticodeSignature -LiteralPath $launcherExe).Status.ToString()})
+            $authenticode.Add([ordered]@{architecture=$arch;gui=$guiEvidence;launcher=$launcherEvidence})
         }
     } finally { Pop-Location }
     $files = @(Get-ChildItem -LiteralPath $bundle -Recurse -File | Sort-Object FullName | ForEach-Object {
         [ordered]@{path=[IO.Path]::GetRelativePath($bundle,$_.FullName).Replace('\','/');bytes=$_.Length;sha256=(Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash}
     })
-    $data = [ordered]@{schema=1;product='DISM-GUI-Independent';commit=$Commit;version=$Version;architectures=$architectures;feedBase=$FeedBase;publisherSha256=$publisherHash;sdk=$sdk;authenticode=@($authenticode.ToArray());files=$files;releaseAuthorized=$false}
+    $data = [ordered]@{schema=1;product='DISM-GUI-Independent';commit=$Commit;version=$Version;architectures=$architectures;feedBase=$FeedBase;publisherSha256=$publisherHash;sdk=$sdk;authenticodeMode=$authenticodeMode;authenticodeSigner=$AuthenticodeCertificateThumbprint;authenticode=@($authenticode.ToArray());files=$files;releaseAuthorized=$false}
     $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($data | ConvertTo-Json -Depth 6 -Compress))
     $signature = $key.SignData($bytes,[Security.Cryptography.HashAlgorithmName]::SHA256,[Security.Cryptography.RSASignaturePadding]::Pss)
     [IO.File]::WriteAllBytes((Join-Path $bundle 'bundle.json'),$bytes)
     [IO.File]::WriteAllBytes((Join-Path $bundle 'bundle.sig'),$signature)
-    $verified = & (Join-Path $releaseTools 'Confirm-IndependentReleaseBundle.ps1') -BundleDirectory $bundle -TrustedPublisherCertificate $trustedCert
+    $verify = @{BundleDirectory=$bundle;TrustedPublisherCertificate=$trustedCert}
+    if ($authenticodeRequested) {
+        $verify.ExpectedAuthenticodeThumbprint = $AuthenticodeCertificateThumbprint
+        $verify.RequireTimestampedAuthenticode = $timestampRequested
+    }
+    $verified = & (Join-Path $releaseTools 'Confirm-IndependentReleaseBundle.ps1') @verify
     if ($verified.Commit -cne $Commit -or $verified.Version -cne $Version -or $verified.PublisherSHA256 -cne $publisherHash) { throw 'Verified bundle identity mismatch.' }
     [IO.Directory]::Move($bundle,$target)
     $published = $true
-    [pscustomobject]@{Directory=$target;Commit=$Commit;Version=$Version;Architectures=$architectures;PublisherSHA256=$publisherHash;FilesVerified=$verified.FilesVerified;SignaturesVerified=$verified.SignaturesVerified;Authenticode=$authenticode.ToArray();ReleaseAuthorized=$false}
+    [pscustomobject]@{Directory=$target;Commit=$Commit;Version=$Version;Architectures=$architectures;PublisherSHA256=$publisherHash;FilesVerified=$verified.FilesVerified;SignaturesVerified=$verified.SignaturesVerified;AuthenticodeMode=$authenticodeMode;Authenticode=$authenticode.ToArray();AuthenticodeVerified=$verified.AuthenticodeVerified;ReleaseAuthorized=$false}
 } finally {
     if ($null -ne $key) { $key.Dispose() }
     $cert.Dispose()

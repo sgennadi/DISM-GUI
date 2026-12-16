@@ -54,3 +54,18 @@ The bundle has `feed/<architecture>/release.json`, `release.sig` and the signed 
 ```
 
 The verifier checks the publisher signature, every bundle file length and SHA-256, exact file set, source commit identity, all per-architecture manifest signatures and signed ZIP hashes. It rejects changed launcher bytes and unlisted files. The signed bundle records the actual Authenticode statuses for review. Its publisher signature does not establish Windows Authenticode trust, redistribution rights or publication authorization. CI uses a disposable non-exportable certificate and an invalid example feed origin, verifies all three packages and exercises a real x64 install. Only the verification report is uploaded. A successful CI result is required before stating that the complete bundle preparation path passes.
+
+
+## Windows Authenticode as an additional release candidate control
+
+The exact-commit local bundle builder accepts three additional parameters: `-AuthenticodeCertificateThumbprint`, `-AuthenticodeSignToolPath` (full path to authenticated Windows SDK signtool.exe), and `-AuthenticodeTimestampServer` (trusted HTTPS RFC 3161 timestamp service). The code-signing certificate is a separate pre-provisioned CurrentUser/My certificate with a private key and code-signing EKU; the manifest publisher certificate signs the update feed and complete bundle independently. SignTool performs SHA-256 signing and RFC 3161 SHA-256 timestamping on the newly built GUI and Launcher before they are packaged or hashed. Verification requires the Windows Authenticode policy, exact selected signer and timestamp when requested. The signed bundle inventory records the mode, both executable signature identities, timestamps and SHA-256. No production private key is exported, and the builder cannot authorize publication.
+
+For an internal non-timestamped candidate only, explicitly substitute `-AllowUntimestampedAuthenticodeCandidate` for the timestamp-server parameter. Such a bundle is marked `internal-untimestamped` and the strict verifier rejects it. Omitting Authenticode parameters preserves the existing manifest-only candidate mode. These modes are not production publication paths. To independently verify a production-timestamped candidate, obtain the code-signing certificate thumbprint through a trusted channel, then run:
+
+```powershell
+./independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory C:\ReleaseCandidates\Independent-<version> -TrustedPublisherCertificate C:\ReleaseInputs\TrustedPublisher.cer -ExpectedAuthenticodeThumbprint <trusted-code-signing-thumbprint> -RequireTimestampedAuthenticode
+```
+
+The verifier first checks the signed bundle/feeds; it independently checks each actual Launcher and the one exact GUI entry in each ZIP against the specified Windows publisher identity and recorded hashes. It extracts only that entry into a new private temporary directory for signature validation, then deletes it. Do not sign, re-sign or timestamp an EXE after packaging. The CI test uses a disposable local test CA and separate non-exportable code-signing certificate, no external timestamp service, and removes both certificates and keys. It must verify all six embedded signatures plus the existing four manifest signatures, reject the wrong Authenticode publisher and missing timestamp in strict mode, then install the signed x64 application. Only the review report is uploaded. A real trusted production signer and timestamp service remain external release prerequisites.
+
+Microsoft SignTool reference: https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool
