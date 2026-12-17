@@ -273,6 +273,18 @@ server.serve_forever()
         Invoke-Launcher $exe @('--install',(Join-Path $bundle 'feed/x64')) '^INSTALLED\|1\.2\.4\|[0-9]+$'
         Invoke-Launcher $exe @('--health') '^HEALTHY\|1\.2\.4\|[0-9]+$'
         $State.timestampedAuthenticodeVerified = $verified.AuthenticodeVerified
+        $State.timestampedFilesVerified = $verified.FilesVerified
+        $State.timestampedSignaturesVerified = $verified.SignaturesVerified
+        $State.timestampedCodeSigner = $CodeThumbprint
+        $State.timestampedTimestampSigner = $tsaThumb
+        $State.timestampedManifestPublisher = $verified.PublisherSHA256
+        foreach ($row in $result.Authenticode) {
+            $arch = $row.architecture
+            $zip = Join-Path $bundle "feed/$arch/DISM-GUI-Independent-1.2.4-win-$arch.zip"
+            $launcherHash = (Get-FileHash -LiteralPath (Join-Path $bundle "launchers/$arch/DISM GUI Launcher.exe") -Algorithm SHA256).Hash
+            if ($launcherHash -cne $row.launcher.sha256 -or $row.gui.signerThumbprint -ine $CodeThumbprint -or $row.launcher.signerThumbprint -ine $CodeThumbprint) { throw 'Timestamped report file identity mismatch.' }
+            $State.timestampedPackages += [ordered]@{architecture=$arch;archiveSha256=(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash;launcherSha256=$launcherHash;guiSha256=$row.gui.sha256}
+        }
         $State.timestampedActualInstall = $true
         Write-Host 'PASS: six real RFC3161 timestamps via loopback HTTPS; strict verification and installed signed x64 candidate.'
     } finally {

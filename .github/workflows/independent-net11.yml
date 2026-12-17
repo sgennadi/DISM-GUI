@@ -46,6 +46,9 @@ jobs:
       - name: Build and verify the complete candidate with a disposable publisher
         shell: pwsh
         run: ./tests/independent-native/Run-ReleaseBundleSmoke.ps1 -ReportDirectory bundle-review
+      - name: Require exact signed bundle evidence
+        shell: pwsh
+        run: ./tests/independent-native/Run-BundleEvidenceSmoke.ps1 -ReportDirectory bundle-review
       - uses: actions/upload-artifact@v7
         if: always()
         with:
