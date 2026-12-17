@@ -16,11 +16,13 @@ Namespace IndependentDismGui
             Public PartNumber As Integer
             Public TotalParts As Integer
             Public ImageCount As UInteger
+            Public BootIndex As UInteger?
         End Structure
 
         Private ReadOnly held As New List(Of FileStream)()
         Private ReadOnly names As New List(Of String)()
         Public ReadOnly Property ImageCount As Integer
+        Public ReadOnly Property BootIndex As UInteger?
         Public ReadOnly Property Paths As IReadOnlyList(Of String)
             Get
                 Return names.AsReadOnly()
@@ -34,6 +36,7 @@ Namespace IndependentDismGui
                 If first.PartNumber <> 1 Then Throw New InvalidDataException("Select the first SWM part, for example install.swm.")
                 If first.TotalParts < 1 OrElse first.TotalParts > 256 Then Throw New InvalidDataException("Unsupported SWM part count (maximum 256).")
                 ImageCount = ValidateImageCount(first.ImageCount)
+                BootIndex = first.BootIndex
                 If first.TotalParts > 1 Then
                     If Not String.Equals(Path.GetExtension(firstPath), ".swm", StringComparison.OrdinalIgnoreCase) Then Throw New InvalidDataException("Split images must use the SWM first-part filename.")
                     Dim stem = Path.Combine(Path.GetDirectoryName(firstPath), Path.GetFileNameWithoutExtension(firstPath))
@@ -76,7 +79,14 @@ Namespace IndependentDismGui
                 Dim partNumber = CInt(reader.ReadUInt16())
                 Dim total = CInt(reader.ReadUInt16())
                 Dim count = reader.ReadUInt32()
-                Return New ArchiveHeader With {.Version = version, .ArchiveId = archiveId, .PartNumber = partNumber, .TotalParts = total, .ImageCount = count}
+                Dim boot As UInteger? = Nothing
+                ' Microsoft WIM header boot index, offset 0x78. Retain the
+                ' existing abbreviated-header policy for read-only inventory.
+                If headerSize >= 124UI Then
+                    source.Position = &H78
+                    boot = reader.ReadUInt32()
+                End If
+                Return New ArchiveHeader With {.Version = version, .ArchiveId = archiveId, .PartNumber = partNumber, .TotalParts = total, .ImageCount = count, .BootIndex = boot}
             End Using
         End Function
 

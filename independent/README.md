@@ -223,3 +223,26 @@ Commit 8a6937604fb3e6dad340390e568c1afaccb0c4a6 passed all fifteen CI jobs, incl
 ### Exact signed bundle evidence gate
 
 The bundle CI review now records SHA-256 of the exact six timestamped executables and all three archives, the distinct test code-signing and TSA fingerprints, the manifest SPKI fingerprint, and the acceptance and cleanup flags. A separate read-only evidence verifier requires the selected commit, exact counts, typed successful flags, expected architectures and canonical hashes and refuses duplicate JSON properties. A dedicated mandatory CI step checks missing evidence, a foreign commit, a failed or string-valued flag, an invalid hash and duplicate architectures/properties. The readiness inventory requires this step in addition to all native DPI and servicing gates. The report does not authenticate itself: verify its artifact provenance and ZIP SHA-256 against the selected GitHub run. No production release authorization is inferred.
+
+### Standalone WIM index export (Windows CI pending)
+
+WIM 360 now offers **Export left index...**. Select an index in the left
+selector (or swap indexes), choose a nonexistent local NTFS .wim file, and
+confirm. Export uses the public wimlib DLL create/export/write APIs with
+standard LZX compression and a new integrity table; no runtime CLI, no
+source changes, and no append or overwrite. WIM, solid ESD and validated first
+SWM parts are accepted. If the selected source index is marked bootable, the
+new index 1 retains that flag. The source is held read-only without write or
+delete sharing for the operation. A protected sibling staging directory
+holds the temporary result; only a successfully reopened single-index WIM
+with matching selected metadata, boot-index state and verified resources is
+renamed to the new filename. Cancellation before publication leaves no
+destination. These checks are not proof of bootability or authenticity;
+only trusted sources and destination directories should be used. The first
+smoke exercises real WIM, ESD and SWM export, representative stream hashes,
+boot flag, cancellation before and after native write, no overwrite, staging
+cleanup and unchanged original archive-part SHA-256 on all three Windows
+architectures. A physical 4K display and production-sized exports have not
+been benchmarked. Native API reference:
+https://wimlib.net/apidoc/group__G__modifying__wims.html
+https://wimlib.net/apidoc/group__G__writing__and__overwriting__wims.html

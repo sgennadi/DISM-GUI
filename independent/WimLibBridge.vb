@@ -263,7 +263,7 @@ Namespace IndependentDismGui
                 Dim library = NativeLibrary.Load(dll)
                 Try
                     If Not SupportsStreamAbi(library) Then Throw New NotSupportedException("Unsupported wimlib stream ABI.")
-                    For Each name In New String() {"wimlib_open_wim", "wimlib_free", "wimlib_get_image_property", "wimlib_iterate_dir_tree", "wimlib_extract_paths", "wimlib_verify_wim", "wimlib_open_wim_with_progress", "wimlib_reference_resource_files"}
+                    For Each name In New String() {"wimlib_open_wim", "wimlib_free", "wimlib_get_image_property", "wimlib_iterate_dir_tree", "wimlib_extract_paths", "wimlib_verify_wim", "wimlib_open_wim_with_progress", "wimlib_reference_resource_files", "wimlib_create_new_wim", "wimlib_export_image", "wimlib_write", "wimlib_register_progress_function"}
                         NativeLibrary.GetExport(library, name)
                     Next
                     Dim init = Marshal.GetDelegateForFunctionPointer(Of GlobalInit)(NativeLibrary.GetExport(library, "wimlib_global_init"))
@@ -318,6 +318,122 @@ Namespace IndependentDismGui
         Private Delegate Function OpenWithProgress(<MarshalAs(UnmanagedType.LPWStr)> image As String, flags As Integer, ByRef handle As IntPtr, callback As ProgressCallback, context As IntPtr) As Integer
         <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
         Private Delegate Function VerifyWim(handle As IntPtr, flags As Integer) As Integer
+
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function CreateNewWim(compression As Integer, ByRef handle As IntPtr) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function ExportImage(source As IntPtr, index As Integer, destination As IntPtr, <MarshalAs(UnmanagedType.LPWStr)> name As String, <MarshalAs(UnmanagedType.LPWStr)> description As String, flags As Integer) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function WriteNewWim(handle As IntPtr, <MarshalAs(UnmanagedType.LPWStr)> path As String, index As Integer, flags As Integer, threads As UInteger) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Sub RegisterProgress(handle As IntPtr, callback As ProgressCallback, context As IntPtr)
+
+        ' Export only to an entirely new standalone WIM. The source archive's
+        ' read leases remain held through writing, verification and publication.
+        ' Native export/write/verify API: wimlib 1.14.4 / 1.14.5.
+        Public Shared Function ExportIndex(image As String, index As Integer, output As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As String
+            cancellation.ThrowIfCancellationRequested()
+            If Not Path.IsPathFullyQualified(output) OrElse output.StartsWith("\\", StringComparison.Ordinal) Then Throw New IOException("Choose an absolute local NTFS WIM destination.")
+            Dim target = Path.GetFullPath(output)
+            Dim filename = Path.GetFileName(target)
+            If Not String.Equals(Path.GetExtension(target), ".wim", StringComparison.OrdinalIgnoreCase) OrElse filename.Contains(":"c) OrElse filename <> filename.TrimEnd(" "c, "."c) OrElse System.Text.RegularExpressions.Regex.IsMatch(filename.Split("."c)(0), "^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) Then Throw New IOException("Choose a new ordinary .wim filename.")
+            Dim parent = Path.GetDirectoryName(target)
+            If String.IsNullOrEmpty(parent) OrElse Not Directory.Exists(parent) Then Throw New DirectoryNotFoundException("Export destination folder does not exist.")
+            IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(parent))
+            Dim volume As New DriveInfo(Path.GetPathRoot(target))
+            If volume.DriveType <> DriveType.Fixed OrElse Not String.Equals(volume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Export requires local fixed NTFS storage.")
+            If File.Exists(target) OrElse Directory.Exists(target) Then Throw New IOException("Export refuses to overwrite an existing destination.")
+            Dim stagedDirectory = Path.Combine(parent, ".dism-gui-export-" & Guid.NewGuid().ToString("N"))
+            Dim stagedFile = Path.Combine(stagedDirectory, "image.wim")
+            Dim owned = False
+            Dim published = False
+            Try
+                SyncLock NativeGate
+                    cancellation.ThrowIfCancellationRequested()
+                    Using archive As New WimReadArchive(Path.GetFullPath(image))
+                        If index < 1 OrElse index > archive.ImageCount Then Throw New ArgumentOutOfRangeException(NameOf(index))
+                        If Not archive.BootIndex.HasValue OrElse archive.BootIndex.Value > CUInt(archive.ImageCount) Then Throw New InvalidDataException("Invalid or unavailable source WIM boot index.")
+                        Dim boot = archive.BootIndex.Value = CUInt(index)
+                        IndependentUpdateAccess.CreatePrivateRoot(stagedDirectory)
+                        owned = True
+                        Dim sourceValues = ReadNative(Of Dictionary(Of String, String))(archive, Function(library, source, errorText, count)
+                            cancellation.ThrowIfCancellationRequested()
+                            If Not SupportsStreamAbi(library) Then Throw New NotSupportedException("Unsupported wimlib export ABI.")
+                            Dim getProperty = Marshal.GetDelegateForFunctionPointer(Of GetImageProperty)(NativeLibrary.GetExport(library, "wimlib_get_image_property"))
+                            Dim values As New Dictionary(Of String, String)(StringComparer.Ordinal)
+                            For Each key In New String() {"NAME", "DESCRIPTION", "FLAGS", "WINDOWS/ARCH", "WINDOWS/EDITIONID"}
+                                values.Add(key, ReadProperty(source, index, key, getProperty))
+                            Next
+                            Dim create = Marshal.GetDelegateForFunctionPointer(Of CreateNewWim)(NativeLibrary.GetExport(library, "wimlib_create_new_wim"))
+                            Dim export = Marshal.GetDelegateForFunctionPointer(Of ExportImage)(NativeLibrary.GetExport(library, "wimlib_export_image"))
+                            Dim write = Marshal.GetDelegateForFunctionPointer(Of WriteNewWim)(NativeLibrary.GetExport(library, "wimlib_write"))
+                            Dim register = Marshal.GetDelegateForFunctionPointer(Of RegisterProgress)(NativeLibrary.GetExport(library, "wimlib_register_progress_function"))
+                            Dim free = Marshal.GetDelegateForFunctionPointer(Of FreeWim)(NativeLibrary.GetExport(library, "wimlib_free"))
+                            Dim destination As IntPtr = IntPtr.Zero
+                            Dim callback As ProgressCallback = Function(message, info, context) If(cancellation.IsCancellationRequested, 1, 0)
+                            Dim rc = create(2, destination) ' LZX, standard non-solid WIM.
+                            If rc <> 0 Then Throw NativeFailure("create export", rc, errorText)
+                            If destination = IntPtr.Zero Then Throw New IOException("Empty export handle.")
+                            Try
+                                register(destination, callback, IntPtr.Zero)
+                                register(source, callback, IntPtr.Zero)
+                                progress?.Report("Exporting selected index with LZX compression...")
+                                rc = export(source, index, destination, Nothing, Nothing, If(boot, 1, 0))
+                                cancellation.ThrowIfCancellationRequested()
+                                If rc <> 0 Then Throw NativeFailure("export image", rc, errorText)
+                                rc = write(destination, stagedFile, 1, 1, 0UI) ' Include integrity table.
+                                cancellation.ThrowIfCancellationRequested()
+                                If rc <> 0 Then Throw NativeFailure("write export", rc, errorText)
+                                Return values
+                            Finally
+                                ' Native handles must never retain a callback after
+                                ' its managed delegate can be collected.
+                                register(source, Nothing, IntPtr.Zero)
+                                free(destination)
+                                GC.KeepAlive(callback)
+                            End Try
+                        End Function)
+                        progress?.Report("Verifying exported resources and metadata...")
+                        cancellation.ThrowIfCancellationRequested()
+                        IndependentUpdateAccess.RequireFile(stagedFile)
+                        Using guard As New FileStream(stagedFile, FileMode.Open, FileAccess.Read, FileShare.Read Or FileShare.Delete)
+                            Using staged As New WimReadArchive(stagedFile)
+                                If staged.Paths.Count <> 1 OrElse staged.ImageCount <> 1 OrElse Not staged.BootIndex.HasValue OrElse staged.BootIndex.Value <> If(boot, 1UI, 0UI) Then Throw New InvalidDataException("Exported image header does not match the requested index.")
+                                ReadNative(Of Integer)(staged, Function(library, handle, errorText, count)
+                                    Dim getProperty = Marshal.GetDelegateForFunctionPointer(Of GetImageProperty)(NativeLibrary.GetExport(library, "wimlib_get_image_property"))
+                                    For Each pair In sourceValues
+                                        If Not String.Equals(If(pair.Value, ""), If(ReadProperty(handle, 1, pair.Key, getProperty), ""), StringComparison.Ordinal) Then Throw New InvalidDataException("Exported metadata mismatch: " & pair.Key)
+                                    Next
+                                    Return 0
+                                End Function)
+                            End Using
+                            If VerifyIntegrity(stagedFile, cancellation) <> 1 Then Throw New InvalidDataException("Exported WIM integrity or image count mismatch.")
+                            cancellation.ThrowIfCancellationRequested()
+                            IndependentUpdateAccess.RequireDirectory(stagedDirectory, True)
+                            IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(parent))
+                            ' Same-volume non-overwriting rename. Do not cancel
+                            ' after this point: a successfully verified WIM exists.
+                            File.Move(stagedFile, target, False)
+                            published = True
+                        End Using
+                    End Using
+                End SyncLock
+                Return target
+            Finally
+                If owned Then
+                    Try
+                        IndependentUpdateAccess.RequireDirectory(stagedDirectory, True)
+                        If Not published AndAlso File.Exists(stagedFile) Then
+                            IndependentUpdateAccess.RequireFile(stagedFile)
+                            File.Delete(stagedFile)
+                        End If
+                        Directory.Delete(stagedDirectory, False)
+                    Catch ex As Exception
+                        System.Diagnostics.Trace.TraceWarning("Export staging cleanup requires review: " & stagedDirectory & "; " & ex.Message)
+                    End Try
+                End If
+            End Try
+        End Function
 
         Public Shared Function VerifyIntegrity(image As String, cancellation As CancellationToken) As Integer
             SyncLock NativeGate

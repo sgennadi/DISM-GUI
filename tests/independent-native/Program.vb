@@ -29,6 +29,75 @@ Namespace NativeSmoke
             Require(rejected, label)
         End Sub
 
+        Private NotInheritable Class CancelBeforeExportVerification
+            Implements IProgress(Of String)
+            Private ReadOnly cancellation As CancellationTokenSource
+            Public Sub New(source As CancellationTokenSource)
+                cancellation = source
+            End Sub
+            Public Sub Report(value As String) Implements IProgress(Of String).Report
+                If value.StartsWith("Verifying", StringComparison.Ordinal) Then cancellation.Cancel()
+            End Sub
+        End Class
+
+        Private Sub TestExport(image As String, index As Integer, fixtureName As String)
+            Dim parts As String()
+            Dim sourceBoot As UInteger?
+            Using source As New WimReadArchive(image)
+                parts = source.Paths.ToArray()
+                sourceBoot = source.BootIndex
+            End Using
+            If fixtureName = "WIM" Then Require(sourceBoot.HasValue AndAlso sourceBoot.Value = 2UI, "bootable source fixture index 2")
+            Dim before = parts.Select(Function(p) Digest(p)).ToArray()
+            Dim work = Path.Combine(Path.GetDirectoryName(image), "export-smoke-" & Guid.NewGuid().ToString("N"))
+            IndependentUpdateAccess.CreatePrivateRoot(work)
+            Dim output = Path.Combine(work, "result.wim")
+            Try
+                Dim expected = WimLibBridge.ReadInventory(image)(index - 1)
+                Require(WimLibBridge.ExportIndex(image, index, output, CancellationToken.None) = output, fixtureName & " index export")
+                Using exported As New WimReadArchive(output)
+                    Require(exported.Paths.Count = 1 AndAlso exported.ImageCount = 1 AndAlso exported.BootIndex.HasValue AndAlso exported.BootIndex.Value = If(sourceBoot.HasValue AndAlso sourceBoot.Value = CUInt(index), 1UI, 0UI), fixtureName & " exported standalone WIM and boot index")
+                End Using
+                Dim actual = WimLibBridge.ReadInventory(output).Single()
+                Require(actual.ReadValue("Name") = expected.ReadValue("Name") AndAlso actual.ReadValue("Description") = expected.ReadValue("Description"), fixtureName & " exported image metadata")
+                Dim original = WimLibBridge.ListDirectory(image, index, "\").Entries
+                Dim exportedEntries = WimLibBridge.ListDirectory(output, 1, "\").Entries
+                Require(original.Select(Function(e) e.FullPath).OrderBy(Function(x) x, StringComparer.Ordinal).SequenceEqual(exportedEntries.Select(Function(e) e.FullPath).OrderBy(Function(x) x, StringComparer.Ordinal)), fixtureName & " exported root paths")
+                Dim item = original.First(Function(e) Not e.IsDirectory AndAlso Not e.IsReparsePoint AndAlso e.DefaultSize.HasValue AndAlso e.DefaultSize.Value > 0)
+                Dim matched = exportedEntries.Single(Function(e) e.FullPath = item.FullPath)
+                Require(WimFileHash.ComputeAsync(image, index, item, CancellationToken.None).GetAwaiter().GetResult() = WimFileHash.ComputeAsync(output, 1, matched, CancellationToken.None).GetAwaiter().GetResult(), fixtureName & " exported stream bytes")
+                Require(WimLibBridge.VerifyIntegrity(output, CancellationToken.None) = 1, fixtureName & " exported resource integrity")
+                Dim outputHash = Digest(output)
+                RequireRejected(Sub() WimLibBridge.ExportIndex(image, index, output, CancellationToken.None), fixtureName & " refuses existing output")
+                Require(Digest(output) = outputHash, fixtureName & " existing output unchanged")
+                Dim cancelledOutput = Path.Combine(work, "cancelled.wim")
+                Using cancel As New CancellationTokenSource()
+                    cancel.Cancel()
+                    Dim rejected = False
+                    Try
+                        WimLibBridge.ExportIndex(image, index, cancelledOutput, cancel.Token)
+                    Catch ex As OperationCanceledException
+                        rejected = True
+                    End Try
+                    Require(rejected AndAlso Not File.Exists(cancelledOutput), fixtureName & " cancelled export unpublished")
+                End Using
+                Using cancel As New CancellationTokenSource()
+                    Dim rejected = False
+                    Try
+                        WimLibBridge.ExportIndex(image, index, cancelledOutput, cancel.Token, New CancelBeforeExportVerification(cancel))
+                    Catch ex As OperationCanceledException
+                        rejected = True
+                    End Try
+                    Require(rejected AndAlso Not File.Exists(cancelledOutput), fixtureName & " cancellation after native write stays unpublished")
+                End Using
+                Require(parts.Select(Function(p) Digest(p)).SequenceEqual(before), fixtureName & " original archive parts unchanged")
+                Require(Directory.GetFileSystemEntries(work).Length = 1, fixtureName & " export staging removed")
+            Finally
+                If File.Exists(output) Then File.Delete(output)
+                Directory.Delete(work, False)
+            End Try
+        End Sub
+
         Private Sub TestSplit(image As String, swm As String)
             Dim parts As String()
             Using archive As New WimReadArchive(swm)
@@ -211,6 +280,9 @@ Namespace NativeSmoke
             Require(before = Digest(image), "source remains unchanged")
             TestSplit(image, args(2))
             TestSolidEsd(image, args(3))
+            TestExport(image, 2, "WIM")
+            TestExport(args(2), 1, "SWM")
+            TestExport(args(3), 2, "ESD")
             IndependentWindowGeometrySmoke.Run()
             IndependentUpdateSmoke.Run()
             IndependentUpdateArchiveSmoke.Run()

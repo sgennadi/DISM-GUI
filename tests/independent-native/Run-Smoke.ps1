@@ -46,7 +46,7 @@ $marker = 'UNIQUE-WIM-SMOKE-CORRUPTION-PAYLOAD-832FAE92C7B449ED'
 Write-Ascii $left 'corrupt-me.txt' $marker
 $wim = Join-Path $work 'fixture.wim'
 & $cli[0].FullName capture $left $wim 'Left' --compress=none --check --no-acls
-& $cli[0].FullName append $right $wim 'Right' --check --no-acls
+& $cli[0].FullName append $right $wim 'Right' --check --no-acls --boot
 $bytes = [IO.File]::ReadAllBytes($wim)
 $position = [Text.Encoding]::Latin1.GetString($bytes).IndexOf($marker,[StringComparison]::Ordinal)
 if ($position -lt 0) { throw 'Uncompressed payload not found in fixture' }
@@ -60,7 +60,7 @@ $swm = Join-Path $splitDir 'fixture.swm'
 if (@(Get-ChildItem -LiteralPath $splitDir -File -Filter '*.swm').Count -lt 2) { throw 'Split fixture did not produce multiple parts' }
 # A real solid LZMS archive exercises ESD-specific resource decoding.
 $esd = Join-Path $work 'fixture.esd'
-& $cli[0].FullName export $wim all $esd --compress=LZMS --solid --check
+& $cli[0].FullName export $wim all $esd --compress=LZMS --solid --check --boot
 if (-not (Test-Path -LiteralPath $esd -PathType Leaf)) { throw 'Solid ESD fixture missing' }
 & (Join-Path $out 'NativeSmoke.exe') $wim $corrupt $swm $esd
 if ($LASTEXITCODE -ne 0) { throw "Native smoke failed: $LASTEXITCODE" }
