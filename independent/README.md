@@ -246,3 +246,25 @@ architectures. A physical 4K display and production-sized exports have not
 been benchmarked. Native API reference:
 https://wimlib.net/apidoc/group__G__modifying__wims.html
 https://wimlib.net/apidoc/group__G__writing__and__overwriting__wims.html
+
+
+### Multiple-index export (Windows CI pending)
+
+Commit 3bc1694256624a628bbd578d7f0b32b5e62a1322 passed all fifteen
+CI jobs, including actual WIM, split SWM and solid ESD export on x86,
+x64 and ARM64, source preservation and real measured 192 DPI.
+The existing single-index API remains a wrapper over the new
+multiple-index export. WIM 360 uses one **Export indexes...** action:
+the left index is preselected; check any subset, or Select all/Clear.
+The UI produces source order; the backend validates a snapshot of
+unique positive indexes, accepts an explicit order, exports all
+selected resources into a single new WIM and remaps the boot index.
+Unselected boot indexes remain unmarked. Per-index metadata, resource
+integrity and output count are verified before the same protected
+non-overwriting publication. There is no editing, recompression in place,
+or automatic name change. If a source contains duplicate names that
+the native export refuses, the operation fails without publication.
+Real fixture tests verify reordered indexes, invalid choices, root paths,
+different/shared stream hashes and original archive parts for all
+three formats. The new picker is part of the mandatory 192-DPI gate,
+increasing current acceptance to sixteen screenshots per architecture.

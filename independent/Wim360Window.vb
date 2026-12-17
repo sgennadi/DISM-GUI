@@ -21,7 +21,7 @@ Namespace IndependentDismGui
         Private ReadOnly browseLeft As New Button() With {.Text = "Browse left", .AutoSize = True}
         Private ReadOnly browseRight As New Button() With {.Text = "Browse right", .AutoSize = True}
         Private ReadOnly compareTreeButton As New Button() With {.Text = "Compare files", .AutoSize = True}
-        Private ReadOnly exportButton As New Button() With {.Text = "Export left index...", .AutoSize = True}
+        Private ReadOnly exportButton As New Button() With {.Text = "Export indexes...", .AutoSize = True}
         Private exportCancellation As CancellationTokenSource
         Private ReadOnly sourcePath As String
         Private updating As Boolean
@@ -101,7 +101,7 @@ Namespace IndependentDismGui
             AddHandler compareTreeButton.Click, AddressOf OpenTreeCompare
             AddHandler browseLeft.Click, Sub(sender, e) BrowseIndex(leftIndex)
             AddHandler browseRight.Click, Sub(sender, e) BrowseIndex(rightIndex)
-            AddHandler exportButton.Click, AddressOf ExportLeftIndex
+            AddHandler exportButton.Click, AddressOf ExportIndexes
             AddHandler FormClosing, AddressOf CancelExportOnClose
             RefreshComparison(Me, EventArgs.Empty)
         End Sub
@@ -114,7 +114,7 @@ Namespace IndependentDismGui
             summary.Text = "Cancelling export before closing..."
         End Sub
 
-        Private Async Sub ExportLeftIndex(sender As Object, e As EventArgs)
+        Private Async Sub ExportIndexes(sender As Object, e As EventArgs)
             If exportCancellation IsNot Nothing Then
                 exportCancellation.Cancel()
                 exportButton.Enabled = False
@@ -123,8 +123,19 @@ Namespace IndependentDismGui
             End If
             Dim selected = TryCast(leftIndex.SelectedItem, Wim360Index)
             If selected Is Nothing Then Return
+            Dim inventory As New List(Of Wim360Index)()
+            For Each item As Object In leftIndex.Items
+                inventory.Add(DirectCast(item, Wim360Index))
+            Next
+            Dim indexes As Integer()
+            Using picker As New WimExportSelectionWindow(inventory, selected.Index)
+                If picker.ShowDialog(Me) <> DialogResult.OK Then Return
+                indexes = picker.SelectedIndexes()
+            End Using
+            If indexes.Length = 0 Then Return
             Dim destination As String
-            Using dialog As New SaveFileDialog() With {.Filter = "Windows image (*.wim)|*.wim", .DefaultExt = "wim", .AddExtension = True, .CheckPathExists = True, .OverwritePrompt = False, .FileName = Path.GetFileNameWithoutExtension(sourcePath) & "-index-" & selected.Index & ".wim"}
+            Dim suffix = If(indexes.Length = 1, "-index-" & indexes(0), "-selected")
+            Using dialog As New SaveFileDialog() With {.Filter = "Windows image (*.wim)|*.wim", .DefaultExt = "wim", .AddExtension = True, .CheckPathExists = True, .OverwritePrompt = False, .FileName = Path.GetFileNameWithoutExtension(sourcePath) & suffix & ".wim"}
                 If dialog.ShowDialog(Me) <> DialogResult.OK Then Return
                 destination = dialog.FileName
             End Using
@@ -132,7 +143,7 @@ Namespace IndependentDismGui
                 MessageBox.Show(Me, "Choose a new filename. Existing files are never overwritten.", "Export index", MessageBoxButtons.OK, MessageBoxIcon.Information)
                 Return
             End If
-            If MessageBox.Show(Me, "Export left index " & selected.Index & " to a new, verified standalone LZX WIM? The source will not be modified.", "Export index", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) <> DialogResult.OK Then Return
+            If MessageBox.Show(Me, "Export " & indexes.Length & " selected index(es) to a new, verified standalone LZX WIM? The source will not be modified.", "Export indexes", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) <> DialogResult.OK Then Return
             Dim tokenSource As New CancellationTokenSource()
             exportCancellation = tokenSource
             exportButton.Text = "Cancel export"
@@ -147,7 +158,7 @@ Namespace IndependentDismGui
                 If exportCancellation Is tokenSource AndAlso Not tokenSource.IsCancellationRequested Then summary.Text = message
             End Sub)
             Try
-                Dim output = Await Task.Run(Function() WimLibBridge.ExportIndex(sourcePath, selected.Index, destination, tokenSource.Token, progress))
+                Dim output = Await Task.Run(Function() WimLibBridge.ExportIndexes(sourcePath, indexes, destination, tokenSource.Token, progress))
                 summary.Text = "Export complete. New WIM verified."
                 MessageBox.Show(Me, output, "Export complete", MessageBoxButtons.OK, MessageBoxIcon.Information)
             Catch ex As OperationCanceledException
@@ -158,7 +169,7 @@ Namespace IndependentDismGui
             Finally
                 exportCancellation = Nothing
                 tokenSource.Dispose()
-                exportButton.Text = "Export left index..."
+                exportButton.Text = "Export indexes..."
                 exportButton.Enabled = True
                 For Each state In previous
                     state.Key.Enabled = state.Value

@@ -98,6 +98,60 @@ Namespace NativeSmoke
             End Try
         End Sub
 
+        Private Sub TestMultiExport(image As String, fixtureName As String)
+            Dim parts As String()
+            Dim sourceBoot As UInteger?
+            Using source As New WimReadArchive(image)
+                parts = source.Paths.ToArray()
+                sourceBoot = source.BootIndex
+            End Using
+            Dim before = parts.Select(Function(p) Digest(p)).ToArray()
+            Dim work = Path.Combine(Path.GetDirectoryName(image), "multi-export-smoke-" & Guid.NewGuid().ToString("N"))
+            IndependentUpdateAccess.CreatePrivateRoot(work)
+            Dim output = Path.Combine(work, "selected.wim")
+            ' Deliberately reorder the bootable image in one case, and
+            ' verify that the logical index maps rather than merely counting.
+            Dim selected As Integer() = If(fixtureName = "WIM", New Integer() {2, 1}, New Integer() {1, 2})
+            Try
+                For Each bad In New List(Of Integer()) From {Array.Empty(Of Integer)(), New Integer() {1, 1}, New Integer() {0}, New Integer() {3}}
+                    Dim rejected = False
+                    Try
+                        WimLibBridge.ExportIndexes(image, bad, output, CancellationToken.None)
+                    Catch ex As ArgumentException
+                        rejected = True
+                    End Try
+                    Require(rejected AndAlso Not File.Exists(output), fixtureName & " invalid multi-index selection rejected")
+                Next
+                Require(Directory.GetFileSystemEntries(work).Length = 0, fixtureName & " invalid selections leave no staging")
+                Dim originalInventory = WimLibBridge.ReadInventory(image)
+                Require(WimLibBridge.ExportIndexes(image, selected, output, CancellationToken.None) = output, fixtureName & " multi-index export")
+                Dim expectedBoot As UInteger = If(sourceBoot.HasValue AndAlso sourceBoot.Value <> 0UI, CUInt(Array.IndexOf(selected, CInt(sourceBoot.GetValueOrDefault())) + 1), 0UI)
+                Using exported As New WimReadArchive(output)
+                    Require(exported.Paths.Count = 1 AndAlso exported.ImageCount = 2 AndAlso exported.BootIndex.HasValue AndAlso exported.BootIndex.Value = expectedBoot, fixtureName & " multi-index boot index remapped")
+                End Using
+                Dim exportedInventory = WimLibBridge.ReadInventory(output)
+                For i As Integer = 0 To selected.Length - 1
+                    Dim sourceIndex = selected(i)
+                    Require(exportedInventory(i).ReadValue("Name") = originalInventory(sourceIndex - 1).ReadValue("Name"), fixtureName & " exact selected order")
+                    Dim sourceEntries = WimLibBridge.ListDirectory(image, sourceIndex, "\").Entries
+                    Dim destEntries = WimLibBridge.ListDirectory(output, i + 1, "\").Entries
+                    Require(sourceEntries.Select(Function(x) x.FullPath).OrderBy(Function(x) x, StringComparer.Ordinal).SequenceEqual(destEntries.Select(Function(x) x.FullPath).OrderBy(Function(x) x, StringComparer.Ordinal)), fixtureName & " multi-index root paths")
+                    Dim data = sourceEntries.Single(Function(x) x.Name = "data.txt")
+                    Dim destData = destEntries.Single(Function(x) x.FullPath = data.FullPath)
+                    Require(WimFileHash.ComputeAsync(image, sourceIndex, data, CancellationToken.None).GetAwaiter().GetResult() = WimFileHash.ComputeAsync(output, i + 1, destData, CancellationToken.None).GetAwaiter().GetResult(), fixtureName & " multi-index bytes map correctly")
+                Next
+                Require(WimLibBridge.VerifyIntegrity(output, CancellationToken.None) = 2, fixtureName & " multi-index resources verified")
+                Dim rows = WimLibBridge.CompareTrees(output, 1, 2, True, CancellationToken.None).Rows.Where(Function(row) row.Path = "\same.txt" OrElse row.Path = "\data.txt").ToArray()
+                Dim batch = WimBatchHash.CompareAsync(output, 1, 2, rows, True, Nothing, CancellationToken.None).GetAwaiter().GetResult()
+                Require(batch.Rows.Any(Function(row) row.Path = "\same.txt" AndAlso row.Result = "SHA-256 matches") AndAlso batch.Rows.Any(Function(row) row.Path = "\data.txt" AndAlso row.Result = "SHA-256 differs") AndAlso batch.ResourcesRead = 3 AndAlso batch.CacheHits = 1, fixtureName & " shared resource and distinct content retained")
+                Require(parts.Select(Function(p) Digest(p)).SequenceEqual(before), fixtureName & " multi-index source unchanged")
+                Require(Directory.GetFileSystemEntries(work).Length = 1, fixtureName & " multi-index staging removed")
+            Finally
+                If File.Exists(output) Then File.Delete(output)
+                Directory.Delete(work, False)
+            End Try
+        End Sub
+
         Private Sub TestSplit(image As String, swm As String)
             Dim parts As String()
             Using archive As New WimReadArchive(swm)
@@ -283,6 +337,9 @@ Namespace NativeSmoke
             TestExport(image, 2, "WIM")
             TestExport(args(2), 1, "SWM")
             TestExport(args(3), 2, "ESD")
+            TestMultiExport(image, "WIM")
+            TestMultiExport(args(2), "SWM")
+            TestMultiExport(args(3), "ESD")
             IndependentWindowGeometrySmoke.Run()
             IndependentUpdateSmoke.Run()
             IndependentUpdateArchiveSmoke.Run()

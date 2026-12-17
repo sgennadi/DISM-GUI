@@ -41,7 +41,7 @@ try {
     Write-Host $stdout.Result
     if ($process.ExitCode -ne 0 -or $stdout.Result -notmatch 'LAYOUT-SUMMARY\|PASS\|failures=0') { throw "Published GUI layout diagnostic failed: $($stderr.Result)" }
     $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-    foreach ($window in @('main','wim360','tree-compare','directory','mount-manager','driver-inventory','driver-studio')) {
+    foreach ($window in @('main','wim360','wim-export','tree-compare','directory','mount-manager','driver-inventory','driver-studio')) {
         foreach ($phase in @('default','compact')) { $null = $expected.Add("$window-$phase.png") }
     }
     $rows = @([regex]::Matches($stdout.Result,'(?m)^LAYOUT\|([a-z0-9-]+)\|(default|compact)\|dpi=([0-9]+)\|client=([1-9][0-9]*)x([1-9][0-9]*)\|controls=[1-9][0-9]*\|PASS\r?$'))

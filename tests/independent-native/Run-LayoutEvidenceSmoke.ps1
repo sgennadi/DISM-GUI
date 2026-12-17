@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $verifier = Join-Path $PSScriptRoot '../../independent-release/Confirm-IndependentLayoutEvidence.ps1'
 $report = [IO.Path]::GetFullPath($ReportDirectory)
 $result = & $verifier -ReportDirectory $report -Commit $env:GITHUB_SHA
-if ($result.result -cne 'PASS' -or $result.snapshotsVerified -ne 14 -or $result.requiredDpi -ne 192 -or $result.commit -cne $env:GITHUB_SHA) { throw 'Exact measured 192-DPI gate did not pass.' }
+if ($result.result -cne 'PASS' -or $result.snapshotsVerified -ne 16 -or $result.requiredDpi -ne 192 -or $result.commit -cne $env:GITHUB_SHA) { throw 'Exact measured 192-DPI gate did not pass.' }
 # Test failures with a disposable copy only; never change original evidence.
 $work = Join-Path $env:RUNNER_TEMP ('layout-verifier-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -37,4 +37,4 @@ try {
     Remove-Item -LiteralPath $work -Recurse -Force
 }
 $result | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $report 'required-192-verification.json') -Encoding utf8
-Write-Host 'PASS: mandatory exact-commit 192-DPI report and all 14 screenshot hashes verified.'
+Write-Host 'PASS: mandatory exact-commit 192-DPI report and all 16 screenshot hashes verified.'

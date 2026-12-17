@@ -332,7 +332,19 @@ Namespace IndependentDismGui
         ' read leases remain held through writing, verification and publication.
         ' Native export/write/verify API: wimlib 1.14.4 / 1.14.5.
         Public Shared Function ExportIndex(image As String, index As Integer, output As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As String
+            Return ExportIndexes(image, New Integer() {index}, output, cancellation, progress)
+        End Function
+
+        Public Shared Function ExportIndexes(image As String, indexes As IReadOnlyList(Of Integer), output As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As String
             cancellation.ThrowIfCancellationRequested()
+            If indexes Is Nothing OrElse indexes.Count = 0 Then Throw New ArgumentException("Select at least one image index.", NameOf(indexes))
+            ' Snapshot caller selection; no duplicate or mutable mapping can
+            ' change index order after validation.
+            Dim selected As New List(Of Integer)(indexes)
+            Dim unique As New HashSet(Of Integer)()
+            For Each index In selected
+                If index < 1 OrElse Not unique.Add(index) Then Throw New ArgumentException("Image indexes must be positive and unique.", NameOf(indexes))
+            Next
             If Not Path.IsPathFullyQualified(output) OrElse output.StartsWith("\\", StringComparison.Ordinal) Then Throw New IOException("Choose an absolute local NTFS WIM destination.")
             Dim target = Path.GetFullPath(output)
             Dim filename = Path.GetFileName(target)
@@ -351,18 +363,26 @@ Namespace IndependentDismGui
                 SyncLock NativeGate
                     cancellation.ThrowIfCancellationRequested()
                     Using archive As New WimReadArchive(Path.GetFullPath(image))
-                        If index < 1 OrElse index > archive.ImageCount Then Throw New ArgumentOutOfRangeException(NameOf(index))
+                        For Each index In selected
+                            If index > archive.ImageCount Then Throw New ArgumentOutOfRangeException(NameOf(indexes), "Selected image index is not present.")
+                        Next
                         If Not archive.BootIndex.HasValue OrElse archive.BootIndex.Value > CUInt(archive.ImageCount) Then Throw New InvalidDataException("Invalid or unavailable source WIM boot index.")
-                        Dim boot = archive.BootIndex.Value = CUInt(index)
+                        Dim bootIndex As UInteger = 0UI
+                        If archive.BootIndex.Value <> 0UI Then bootIndex = CUInt(selected.IndexOf(CInt(archive.BootIndex.Value)) + 1)
                         IndependentUpdateAccess.CreatePrivateRoot(stagedDirectory)
                         owned = True
-                        Dim sourceValues = ReadNative(Of Dictionary(Of String, String))(archive, Function(library, source, errorText, count)
+                        Dim sourceValues = ReadNative(Of List(Of Dictionary(Of String, String)))(archive, Function(library, source, errorText, count)
                             cancellation.ThrowIfCancellationRequested()
                             If Not SupportsStreamAbi(library) Then Throw New NotSupportedException("Unsupported wimlib export ABI.")
                             Dim getProperty = Marshal.GetDelegateForFunctionPointer(Of GetImageProperty)(NativeLibrary.GetExport(library, "wimlib_get_image_property"))
-                            Dim values As New Dictionary(Of String, String)(StringComparer.Ordinal)
-                            For Each key In New String() {"NAME", "DESCRIPTION", "FLAGS", "WINDOWS/ARCH", "WINDOWS/EDITIONID"}
-                                values.Add(key, ReadProperty(source, index, key, getProperty))
+                            Dim values As New List(Of Dictionary(Of String, String))()
+                            For Each index In selected
+                                cancellation.ThrowIfCancellationRequested()
+                                Dim metadata As New Dictionary(Of String, String)(StringComparer.Ordinal)
+                                For Each key In New String() {"NAME", "DESCRIPTION", "FLAGS", "WINDOWS/ARCH", "WINDOWS/EDITIONID"}
+                                    metadata.Add(key, ReadProperty(source, index, key, getProperty))
+                                Next
+                                values.Add(metadata)
                             Next
                             Dim create = Marshal.GetDelegateForFunctionPointer(Of CreateNewWim)(NativeLibrary.GetExport(library, "wimlib_create_new_wim"))
                             Dim export = Marshal.GetDelegateForFunctionPointer(Of ExportImage)(NativeLibrary.GetExport(library, "wimlib_export_image"))
@@ -377,11 +397,17 @@ Namespace IndependentDismGui
                             Try
                                 register(destination, callback, IntPtr.Zero)
                                 register(source, callback, IntPtr.Zero)
-                                progress?.Report("Exporting selected index with LZX compression...")
-                                rc = export(source, index, destination, Nothing, Nothing, If(boot, 1, 0))
+                                For i As Integer = 0 To selected.Count - 1
+                                    cancellation.ThrowIfCancellationRequested()
+                                    progress?.Report("Preparing index " & selected(i) & " (" & (i + 1) & "/" & selected.Count & ")...")
+                                    rc = export(source, selected(i), destination, Nothing, Nothing, If(CUInt(i + 1) = bootIndex, 1, 0))
+                                    cancellation.ThrowIfCancellationRequested()
+                                    If rc <> 0 Then Throw NativeFailure("export image " & selected(i), rc, errorText)
+                                Next
+                                progress?.Report("Writing " & selected.Count & " selected indexes with LZX compression...")
                                 cancellation.ThrowIfCancellationRequested()
-                                If rc <> 0 Then Throw NativeFailure("export image", rc, errorText)
-                                rc = write(destination, stagedFile, 1, 1, 0UI) ' Include integrity table.
+                                ' WIMLIB_ALL_IMAGES = -1, CHECK_INTEGRITY = 1.
+                                rc = write(destination, stagedFile, -1, 1, 0UI)
                                 cancellation.ThrowIfCancellationRequested()
                                 If rc <> 0 Then Throw NativeFailure("write export", rc, errorText)
                                 Return values
@@ -398,16 +424,19 @@ Namespace IndependentDismGui
                         IndependentUpdateAccess.RequireFile(stagedFile)
                         Using guard As New FileStream(stagedFile, FileMode.Open, FileAccess.Read, FileShare.Read Or FileShare.Delete)
                             Using staged As New WimReadArchive(stagedFile)
-                                If staged.Paths.Count <> 1 OrElse staged.ImageCount <> 1 OrElse Not staged.BootIndex.HasValue OrElse staged.BootIndex.Value <> If(boot, 1UI, 0UI) Then Throw New InvalidDataException("Exported image header does not match the requested index.")
+                                If staged.Paths.Count <> 1 OrElse staged.ImageCount <> selected.Count OrElse Not staged.BootIndex.HasValue OrElse staged.BootIndex.Value <> bootIndex Then Throw New InvalidDataException("Exported image header does not match the requested indexes.")
                                 ReadNative(Of Integer)(staged, Function(library, handle, errorText, count)
                                     Dim getProperty = Marshal.GetDelegateForFunctionPointer(Of GetImageProperty)(NativeLibrary.GetExport(library, "wimlib_get_image_property"))
-                                    For Each pair In sourceValues
-                                        If Not String.Equals(If(pair.Value, ""), If(ReadProperty(handle, 1, pair.Key, getProperty), ""), StringComparison.Ordinal) Then Throw New InvalidDataException("Exported metadata mismatch: " & pair.Key)
+                                    For i As Integer = 0 To sourceValues.Count - 1
+                                        cancellation.ThrowIfCancellationRequested()
+                                        For Each pair In sourceValues(i)
+                                            If Not String.Equals(If(pair.Value, ""), If(ReadProperty(handle, i + 1, pair.Key, getProperty), ""), StringComparison.Ordinal) Then Throw New InvalidDataException("Exported metadata mismatch at index " & (i + 1) & ": " & pair.Key)
+                                        Next
                                     Next
                                     Return 0
                                 End Function)
                             End Using
-                            If VerifyIntegrity(stagedFile, cancellation) <> 1 Then Throw New InvalidDataException("Exported WIM integrity or image count mismatch.")
+                            If VerifyIntegrity(stagedFile, cancellation) <> selected.Count Then Throw New InvalidDataException("Exported WIM integrity or image count mismatch.")
                             cancellation.ThrowIfCancellationRequested()
                             IndependentUpdateAccess.RequireDirectory(stagedDirectory, True)
                             IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(parent))

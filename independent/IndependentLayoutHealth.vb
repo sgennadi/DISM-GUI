@@ -25,7 +25,7 @@ Namespace IndependentDismGui
         Private Shared Sub CheckControls(parent As Control, dpi As Integer, failures As List(Of String), ByRef count As Integer)
             For Each child As Control In parent.Controls
                 If Not child.Visible Then Continue For
-                Dim critical = TypeOf child Is ButtonBase OrElse TypeOf child Is TextBoxBase OrElse TypeOf child Is ComboBox OrElse TypeOf child Is NumericUpDown OrElse TypeOf child Is DataGridView
+                Dim critical = TypeOf child Is ButtonBase OrElse TypeOf child Is TextBoxBase OrElse TypeOf child Is ComboBox OrElse TypeOf child Is NumericUpDown OrElse TypeOf child Is DataGridView OrElse TypeOf child Is CheckedListBox
                 If critical Then
                     count += 1
                     Dim caption = If(String.IsNullOrWhiteSpace(child.Text), child.GetType().Name, child.Text)
@@ -39,6 +39,8 @@ Namespace IndependentDismGui
                         If child.Width + Pixels(4, dpi) < preferred.Width OrElse child.Height + Pixels(4, dpi) < preferred.Height Then failures.Add("Button content smaller than preferred size: " & caption)
                     ElseIf TypeOf child Is ComboBox OrElse TypeOf child Is TextBoxBase Then
                         If child.Width < Pixels(64, dpi) Then failures.Add("Input field too narrow: " & caption)
+                    ElseIf TypeOf child Is CheckedListBox Then
+                        If child.Width < Pixels(200, dpi) OrElse child.Height < Pixels(64, dpi) Then failures.Add("Export index list viewport too small.")
                     ElseIf TypeOf child Is DataGridView Then
                         Dim grid = DirectCast(child, DataGridView)
                         For Each column As DataGridViewColumn In grid.Columns
@@ -169,6 +171,11 @@ Namespace IndependentDismGui
                     End Using
                     Using window As New Wim360Window(image, inventory)
                         Exercise(window, "wim360", output, writer, failures, requiredDpi, display)
+                    End Using
+                    Using window As New WimExportSelectionWindow(inventory, 2)
+                        Dim selected = window.SelectedIndexes()
+                        If selected.Length <> 1 OrElse selected(0) <> 2 Then Throw New IOException("Export picker default selection mismatch.")
+                        Exercise(window, "wim-export", output, writer, failures, requiredDpi, display)
                     End Using
                     Using window As New WimTreeCompareWindow(image, 1, 2)
                         Exercise(window, "tree-compare", output, writer, failures, requiredDpi, display)

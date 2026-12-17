@@ -46,12 +46,12 @@ if ($screens.Count -ne 1 -or '192' -cnotin $screens[0].Groups[1].Value.Split(','
 $summary = [regex]::Matches($log,'(?m)^LAYOUT-SUMMARY\|[^\r\n]+\r?$')
 if ($summary.Count -ne 1 -or $summary[0].Value.TrimEnd("`r") -cne 'LAYOUT-SUMMARY|PASS|failures=0') { throw 'Native layout summary did not pass.' }
 $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
-foreach ($window in @('main','wim360','tree-compare','directory','mount-manager','driver-inventory','driver-studio')) {
+foreach ($window in @('main','wim360','wim-export','tree-compare','directory','mount-manager','driver-inventory','driver-studio')) {
     foreach ($phase in @('default','compact')) { $null = $expected.Add("$window-$phase.png") }
 }
 $rows = [regex]::Matches($log,'(?m)^LAYOUT\|([a-z0-9-]+)\|(default|compact)\|dpi=192\|client=([1-9][0-9]*)x([1-9][0-9]*)\|controls=[1-9][0-9]*\|PASS\r?$')
 $allRows = [regex]::Matches($log,'(?m)^LAYOUT\|')
-if ($rows.Count -ne 14 -or $allRows.Count -ne 14 -or @($data.snapshots).Count -ne 14 -or @(Get-ChildItem -LiteralPath $accepted -File -Filter '*.png' -Force).Count -ne 14) { throw 'Expected exactly fourteen passing 192-DPI snapshots.' }
+if ($rows.Count -ne 16 -or $allRows.Count -ne 16 -or @($data.snapshots).Count -ne 16 -or @(Get-ChildItem -LiteralPath $accepted -File -Filter '*.png' -Force).Count -ne 16) { throw 'Expected exactly sixteen passing 192-DPI snapshots.' }
 $dimensions = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
 foreach ($row in $rows) {
     $name = $row.Groups[1].Value + '-' + $row.Groups[2].Value + '.png'
@@ -84,4 +84,4 @@ foreach ($snapshot in $data.snapshots) {
     } finally { $stream.Dispose() }
 }
 if ($expected.Count -ne 0) { throw 'Missing required snapshot.' }
-[pscustomobject]@{commit=$Commit;result='PASS';requiredDpi=192;snapshotsVerified=14;guiSha256=$data.guiSha256;fixtureSha256=$data.fixtureSha256;physical4KVerified=$false}
+[pscustomobject]@{commit=$Commit;result='PASS';requiredDpi=192;snapshotsVerified=16;guiSha256=$data.guiSha256;fixtureSha256=$data.fixtureSha256;physical4KVerified=$false}
