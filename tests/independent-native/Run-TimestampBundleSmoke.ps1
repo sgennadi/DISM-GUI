@@ -1,6 +1,26 @@
 # Dot-sourced by Run-ReleaseBundleSmoke.ps1. A real RFC 3161 test authority
 # exists ONLY in a disposable elevated hosted VM, on IPv4 loopback HTTPS.
 # Neither the fixture's keys nor its packets are sent to an external service.
+# A rejected timestamp must never alter the executable, even its unhashed
+# certificate table. Only private copies of the previously verified EXE are used.
+function Assert-CiTimestampRejected {
+    param($Module,[string]$Source,[string]$Work,[string]$Name,[string]$Address,[string]$Expected,[string]$CodeThumbprint)
+    $dir = Join-Path $Work $Name
+    New-PrivateDirectory $dir
+    $copy = Join-Path $dir 'DISM GUI Launcher.exe'
+    [IO.File]::Copy($Source,$copy,$false)
+    $before = (Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash
+    $failure = $null
+    try {
+        & $Module { param($file,$url) Add-IndependentHttpsTimestamp $file ([uri]$url) } $copy $Address | Out-Null
+    } catch { $failure = $_.Exception }
+    if ($null -eq $failure -or $failure.Message -notmatch $Expected) { throw "Unexpected timestamp negative test outcome ($Name): $failure" }
+    if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -cne $before) { throw "Rejected timestamp modified the executable: $Name" }
+    $evidence = & $Module { param($file,$thumb) Get-IndependentAuthenticodeEvidence -Executable $file -ExpectedThumbprint $thumb } $copy $CodeThumbprint
+    if ($evidence.timestampPresent -or $evidence.sha256 -cne $before) { throw "Rejected timestamp changed Authenticode evidence: $Name" }
+    Write-Host "PASS: RFC3161 rejected $Name; original signed executable unchanged."
+}
+
 function Invoke-CiTimestampBundleSmoke {
     param(
         [Parameter(Mandatory)][string]$Work,
@@ -9,6 +29,7 @@ function Invoke-CiTimestampBundleSmoke {
         [Parameter(Mandatory)][string]$TrustedPublisher,
         [Parameter(Mandatory)][string]$SignTool,
         [Parameter(Mandatory)][string]$Notice,
+        [Parameter(Mandatory)][string]$UntimestampedLauncher,
         [Parameter(Mandatory)]$State
     )
     if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Timestamp fixture requires a disposable hosted Windows VM.' }
@@ -85,9 +106,6 @@ ess_cert_id_alg = sha256
         $tsa = [Security.Cryptography.X509Certificates.X509Certificate2]::new((Join-Path $folder 'tsa.cer'))
         try { $rootThumb = $root.Thumbprint; $tsaThumb = $tsa.Thumbprint } finally { $root.Dispose(); $tsa.Dispose() }
         if ($rootThumb -cnotmatch '\A[0-9A-F]{40}\z' -or $tsaThumb -cnotmatch '\A[0-9A-F]{40}\z' -or (Get-CiRootCount $rootThumb) -ne 0) { throw 'Invalid or existing timestamp fixture authority.' }
-        $trustAttempted = $true
-        Invoke-CiCertificateTool @('-f','-addstore','Root',(Join-Path $folder 'root.cer'))
-        if ((Get-CiRootCount $rootThumb) -ne 1) { throw 'Timestamp fixture root missing.' }
 
         $serverScript = @'
 import http.server
@@ -110,7 +128,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get("Content-Length", "0"))
             kind = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
-            if (self.path != "/rfc3161" or kind != "application/timestamp-query"
+            if (self.path not in ("/rfc3161", "/save", "/replay", "/bad-token", "/redirect", "/oversized")
+                    or kind != "application/timestamp-query"
                     or not 0 < size <= 65536 or self.headers.get("Transfer-Encoding")):
                 self.send_error(400)
                 return
@@ -118,12 +137,40 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if len(request) != size:
                 self.send_error(400)
                 return
-            (ROOT / "request.tsq").write_bytes(request)
-            subprocess.run([OPENSSL, "ts", "-reply", "-config", "tsa.cnf",
-                            "-queryfile", "request.tsq", "-out", "response.tsr"],
-                           cwd=ROOT, timeout=20, check=True,
-                           capture_output=True)
-            response = (ROOT / "response.tsr").read_bytes()
+            with open(ROOT / "paths", "a", encoding="ascii") as log:
+                log.write(self.path + "\n")
+            if self.path == "/redirect":
+                self.send_response(307)
+                self.send_header("Location", "/rfc3161")
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
+            if self.path == "/oversized":
+                # The client rejects by Content-Length before reading the body.
+                self.send_response(200)
+                self.send_header("Content-Type", "application/timestamp-reply")
+                self.send_header("Content-Length", "65537")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.close_connection = True
+                return
+            if self.path == "/replay":
+                response = (ROOT / "saved.tsr").read_bytes()
+            else:
+                (ROOT / "request.tsq").write_bytes(request)
+                subprocess.run([OPENSSL, "ts", "-reply", "-config", "tsa.cnf",
+                                "-queryfile", "request.tsq", "-out", "response.tsr"],
+                               cwd=ROOT, timeout=20, check=True,
+                               capture_output=True)
+                response = (ROOT / "response.tsr").read_bytes()
+                if self.path == "/save":
+                    (ROOT / "saved.tsr").write_bytes(response)
+                elif self.path == "/bad-token":
+                    # OpenSSL's unsigned-attribute-free CMS ends in its
+                    # signature OCTET STRING. Change one signature byte only.
+                    response = response[:-1] + bytes([response[-1] ^ 1])
             if not 0 < len(response) <= 65536:
                 self.send_error(500)
                 return
@@ -134,8 +181,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(response)
             self.wfile.flush()
-            with open(ROOT / "requests", "a", encoding="ascii") as log:
-                log.write("RFC3161\n")
+            if self.path == "/rfc3161":
+                with open(ROOT / "requests", "a", encoding="ascii") as log:
+                    log.write("RFC3161\n")
             self.close_connection = True
         except Exception as exc:
             print(type(exc).__name__, str(exc), file=sys.stderr, flush=True)
@@ -173,6 +221,40 @@ server.serve_forever()
             if ([DateTime]::UtcNow -gt $deadline) { throw 'Timestamp fixture startup timeout.' }
             Start-Sleep -Milliseconds 100
         }
+        $module = Import-Module (Join-Path $env:GITHUB_WORKSPACE 'independent-release/IndependentAuthenticode.psm1') -Force -PassThru
+        $negative = Join-Path $folder 'negative'
+        New-PrivateDirectory $negative
+        $sourceHash = (Get-FileHash -LiteralPath $UntimestampedLauncher -Algorithm SHA256).Hash
+        Assert-CiTimestampRejected $module $UntimestampedLauncher $negative 'http-refused' 'http://localhost/rfc3161' 'trusted HTTPS' $CodeThumbprint
+        Assert-CiTimestampRejected $module $UntimestampedLauncher $negative 'untrusted-TLS' 'https://localhost/rfc3161' 'transport failed' $CodeThumbprint
+        if (Test-Path -LiteralPath (Join-Path $folder 'paths')) { throw 'A request reached the server before its TLS trust was established.' }
+        $State.timestampHttpRejected = $true
+        $State.timestampUntrustedTlsRejected = $true
+        $trustAttempted = $true
+        Invoke-CiCertificateTool @('-f','-addstore','Root',(Join-Path $folder 'root.cer'))
+        if ((Get-CiRootCount $rootThumb) -ne 1) { throw 'Timestamp fixture root missing.' }
+
+        # Build a valid timestamp for the SAME original signer used in the
+        # following replay test, so only a newly generated nonce can reject it.
+        $savedDir = Join-Path $negative 'valid-control'
+        New-PrivateDirectory $savedDir
+        $savedExe = Join-Path $savedDir 'DISM GUI Launcher.exe'
+        [IO.File]::Copy($UntimestampedLauncher,$savedExe,$false)
+        $actualTsa = & $module { param($file) Add-IndependentHttpsTimestamp $file ([uri]'https://localhost/save') } $savedExe
+        if ($actualTsa -cne $tsaThumb) { throw 'Wrong timestamp control TSA.' }
+        $null = & $module { param($file,$thumb) Get-IndependentAuthenticodeEvidence -Executable $file -ExpectedThumbprint $thumb -RequireTimestamp } $savedExe $CodeThumbprint
+        Assert-CiTimestampRejected $module $UntimestampedLauncher $negative 'replayed-nonce' 'https://localhost/replay' 'response did not match the request' $CodeThumbprint
+        Assert-CiTimestampRejected $module $UntimestampedLauncher $negative 'tampered-token' 'https://localhost/bad-token' 'signature mismatch|response did not match the request' $CodeThumbprint
+        Assert-CiTimestampRejected $module $UntimestampedLauncher $negative 'redirect' 'https://localhost/redirect' 'Invalid HTTPS RFC3161 response' $CodeThumbprint
+        Assert-CiTimestampRejected $module $UntimestampedLauncher $negative 'oversized' 'https://localhost/oversized' 'transport failed|response size' $CodeThumbprint
+        $observed = @(Get-Content -LiteralPath (Join-Path $folder 'paths'))
+        if (($observed -join '|') -cne '/save|/replay|/bad-token|/redirect|/oversized') { throw 'Unexpected endpoint sequence; a redirect may have been followed.' }
+        if ((Get-FileHash -LiteralPath $UntimestampedLauncher -Algorithm SHA256).Hash -cne $sourceHash) { throw 'Original signed bundle changed during rejection tests.' }
+        $State.timestampReplayRejected = $true
+        $State.timestampTamperedTokenRejected = $true
+        $State.timestampRedirectRejected = $true
+        $State.timestampOversizedRejected = $true
+        $State.timestampRejectedFilesUnchanged = $true
         $bundle = Join-Path $Work 'timestamped-bundle'
         $result = & ./independent-release/New-IndependentReleaseBundle.ps1 -Repository $env:GITHUB_WORKSPACE -Commit $env:GITHUB_SHA -Version '1.2.4' -FeedBase 'https://example.invalid/independent/' -CertificateThumbprint $PublisherThumbprint -ApplicationNoticesDirectory $Notice -OutputDirectory $bundle -AuthenticodeCertificateThumbprint $CodeThumbprint -AuthenticodeSignToolPath $SignTool -AuthenticodeTimestampServer 'https://localhost/rfc3161'
         $verified = & ./independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory $bundle -TrustedPublisherCertificate $TrustedPublisher -ExpectedAuthenticodeThumbprint $CodeThumbprint -RequireTimestampedAuthenticode

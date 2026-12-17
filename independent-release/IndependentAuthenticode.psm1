@@ -69,7 +69,14 @@ function Invoke-IndependentSignTool([string]$Tool,[string[]]$Arguments) {
 # SignTool versions that reject HTTPS /tr must not force a downgrade to HTTP.
 # The managed RFC3161 client timestamps the existing CMS signer signature;
 # Windows verifies the finished PE independently before any package is emitted.
+function Get-IndependentTimestampUri([string]$Address) {
+    $url = $null
+    if ([string]::IsNullOrWhiteSpace($Address) -or $Address.Length -gt 512 -or -not [uri]::TryCreate($Address,[UriKind]::Absolute,[ref]$url) -or $url.Scheme -cne 'https' -or $url.HostNameType -ne [UriHostNameType]::Dns -or -not $url.IsDefaultPort -or $url.UserInfo.Length -or $url.Query.Length -or $url.Fragment.Length) { throw 'Use a trusted HTTPS RFC 3161 timestamp service.' }
+    $url
+}
+
 function Add-IndependentHttpsTimestamp([string]$Path,[uri]$Server) {
+    $Server = Get-IndependentTimestampUri $Server.OriginalString
     Add-Type -AssemblyName System.Security.Cryptography.Pkcs
     $fs = [IO.File]::Open($Path,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
     try {
@@ -144,7 +151,8 @@ function Add-IndependentHttpsTimestamp([string]$Path,[uri]$Server) {
             $client.DefaultRequestHeaders.Accept.Add([Net.Http.Headers.MediaTypeWithQualityHeaderValue]::new('application/timestamp-reply'))
             $response = $null
             try {
-                $response = $client.PostAsync($Server,$content).GetAwaiter().GetResult()
+                try { $response = $client.PostAsync($Server,$content).GetAwaiter().GetResult() }
+                catch { throw [InvalidOperationException]::new('HTTPS RFC3161 transport failed.',$_.Exception) }
                 if ($response.StatusCode -ne [Net.HttpStatusCode]::OK -or $null -eq $response.Content.Headers.ContentType -or $response.Content.Headers.ContentType.MediaType -ine 'application/timestamp-reply') { throw 'Invalid HTTPS RFC3161 response.' }
                 [byte[]]$responseBytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
                 if ($responseBytes.Length -eq 0 -or $responseBytes.Length -gt 65536) { throw 'Invalid RFC3161 response size.' }
@@ -156,11 +164,14 @@ function Add-IndependentHttpsTimestamp([string]$Path,[uri]$Server) {
             # ProcessResponse binds the nonce, digest algorithm and imprint;
             # signature verification additionally requires the actual TSA cert.
             $consumed = 0
-            $token = $request.ProcessResponse([ReadOnlyMemory[byte]]::new($responseBytes),[ref]$consumed)
+            try { $token = $request.ProcessResponse([ReadOnlyMemory[byte]]::new($responseBytes),[ref]$consumed) }
+            catch { throw [InvalidOperationException]::new('RFC3161 response did not match the request.',$_.Exception) }
             if ($consumed -ne $responseBytes.Length) { throw 'Trailing RFC3161 response data.' }
             $tsaCert = $null
             try {
-                if (-not $token.VerifySignatureForSignerInfo($signer,[ref]$tsaCert,$null) -or $null -eq $tsaCert) { throw 'RFC3161 timestamp signature mismatch.' }
+                try { $tokenValid = $token.VerifySignatureForSignerInfo($signer,[ref]$tsaCert,$null) }
+                catch { throw [InvalidOperationException]::new('RFC3161 timestamp signature mismatch.',$_.Exception) }
+                if (-not $tokenValid -or $null -eq $tsaCert) { throw 'RFC3161 timestamp signature mismatch.' }
                 $stamp = $token.TokenInfo.Timestamp
                 if ([Math]::Abs(($stamp - [DateTimeOffset]::UtcNow).TotalMinutes) -gt 10) { throw 'RFC3161 timestamp is not current.' }
                 $tokenBytes = $token.AsSignedCms().Encode()
@@ -211,8 +222,7 @@ function Set-IndependentAuthenticodeSignature {
     $timestamped = -not [string]::IsNullOrWhiteSpace($TimestampServer)
     if ($timestamped -eq $AllowUntimestampedCandidate.IsPresent) { throw 'Select a timestamp server or explicit untimestamped internal candidate mode.' }
     if ($timestamped) {
-        $url = $null
-        if ($TimestampServer.Length -gt 512 -or -not [uri]::TryCreate($TimestampServer,[UriKind]::Absolute,[ref]$url) -or $url.Scheme -cne 'https' -or $url.HostNameType -ne [UriHostNameType]::Dns -or -not $url.IsDefaultPort -or $url.UserInfo.Length -or $url.Query.Length -or $url.Fragment.Length) { throw 'Use a trusted HTTPS RFC 3161 timestamp service.' }
+        $url = Get-IndependentTimestampUri $TimestampServer
     }
     $path = Assert-LocalPlainFile $Executable
     if ([IO.Path]::GetFileName($path) -cnotin @('DISM GUI Independent.exe','DISM GUI Launcher.exe')) { throw 'Authenticode signing is restricted to independent executable names.' }

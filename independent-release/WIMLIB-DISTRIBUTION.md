@@ -72,3 +72,5 @@ Microsoft SignTool reference: https://learn.microsoft.com/en-us/windows/win32/se
 
 
 The complete candidate smoke now also attempts a separate RFC 3161 timestamped build against a private ephemeral HTTPS TSA on the disposable runner. It checks six actual returned tokens, the exact TSA signer and strict bundle verification, then installs the timestamped x64 candidate. No public TSA is presumed accessible; no HTTPS-to-HTTP fallback is allowed. The local authority is not a production identity. SignTool commands are bounded and a failed timestamp leaves the private work directory unpublished.
+
+The Windows CI smoke additionally verifies that HTTP, untrusted TLS, replayed nonces, corrupted TSA tokens, redirects and oversized responses are rejected before modifying an existing signed EXE. All checks use private fixture copies, a loopback server and fresh temporary trust; no public timestamp endpoint is contacted.
