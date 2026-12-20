@@ -248,7 +248,7 @@ https://wimlib.net/apidoc/group__G__modifying__wims.html
 https://wimlib.net/apidoc/group__G__writing__and__overwriting__wims.html
 
 
-### Multiple-index export (Windows CI pending)
+### Multiple-index export (Windows CI passed)
 
 Commit 3bc1694256624a628bbd578d7f0b32b5e62a1322 passed all fifteen
 CI jobs, including actual WIM, split SWM and solid ESD export on x86,
@@ -268,3 +268,5 @@ Real fixture tests verify reordered indexes, invalid choices, root paths,
 different/shared stream hashes and original archive parts for all
 three formats. The new picker is part of the mandatory 192-DPI gate,
 increasing current acceptance to sixteen screenshots per architecture.
+
+Acceptance for exact implementation commit `8a2c3345a1f1d70c17c0df732324874207ddd8a5` was checked on 2026-12-20: all 15 jobs across five push workflows completed successfully. [Native WIM tests](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143530) passed the exact 192-DPI evidence gate on x86, x64 and ARM64; [build and signed-bundle tests](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143613) passed the exact signed-bundle evidence gate; [actual offline servicing](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143636) passed on x64 and ARM64; [isolated source review](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143575) and [wimlib materials](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143658) passed on all three architectures. This records GitHub job/step results, not a new local rerun or independent artifact inspection. Production signing credentials, external HTTPS feed, release-material legal review and physical 4K acceptance remain separate gates; no Stable publication is authorized by these test results.
