@@ -566,6 +566,64 @@ Namespace IndependentDismGui
             Return match
         End Function
 
+
+        ' ISO-WCX uses a duplicate of the HOST process token for its
+        ' strict-ACL capture path. Never enable privileges on the original
+        ' process token, never silently retry without the complete ACL.
+        <StructLayout(LayoutKind.Sequential)>
+        Private Structure EditLuid
+            Public LowPart As UInteger
+            Public HighPart As Integer
+        End Structure
+
+        <StructLayout(LayoutKind.Sequential)>
+        Private Structure EditTokenPrivilege
+            Public Count As UInteger
+            Public Luid As EditLuid
+            Public Attributes As UInteger
+        End Structure
+
+        <DllImport("advapi32.dll", SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function OpenProcessToken(process As IntPtr, access As UInteger, ByRef token As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        End Function
+
+        <DllImport("advapi32.dll", SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function DuplicateTokenEx(source As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle, access As UInteger, attributes As IntPtr, impersonationLevel As Integer, tokenType As Integer, ByRef token As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        End Function
+
+        <DllImport("advapi32.dll", SetLastError:=True, CharSet:=CharSet.Unicode, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function LookupPrivilegeValueW(system As String, name As String, ByRef luid As EditLuid) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        End Function
+
+        <DllImport("advapi32.dll", SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function AdjustTokenPrivileges(token As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle, <MarshalAs(UnmanagedType.Bool)> disableAll As Boolean, ByRef newState As EditTokenPrivilege, bufferLength As UInteger, previousState As IntPtr, returnLength As IntPtr) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        End Function
+
+        Private Shared Function CaptureWithScopedPrivileges(operation As Func(Of Integer)) As Integer
+            Dim hostToken As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle = Nothing
+            Using process = System.Diagnostics.Process.GetCurrentProcess()
+                If Not OpenProcessToken(process.Handle, &HAUI, hostToken) Then Throw New IOException("Cannot open WIM host token.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
+                Using hostToken
+                    Dim imagingToken As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle = Nothing
+                    ' QUERY | IMPERSONATE | ADJUST_PRIVILEGES; SecurityImpersonation, TokenImpersonation.
+                    If Not DuplicateTokenEx(hostToken, &H2CUI, IntPtr.Zero, 2, 2, imagingToken) Then Throw New IOException("Cannot duplicate WIM imaging token.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
+                    Using imagingToken
+                        For Each privilege In New String() {"SeBackupPrivilege", "SeRestorePrivilege", "SeSecurityPrivilege"}
+                            Dim state As New EditTokenPrivilege With {.Count = 1UI, .Attributes = 2UI}
+                            If Not LookupPrivilegeValueW(Nothing, privilege, state.Luid) Then Throw New IOException("Cannot resolve WIM imaging privilege.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
+                            Dim adjusted = AdjustTokenPrivileges(imagingToken, False, state, 0UI, IntPtr.Zero, IntPtr.Zero)
+                            Dim errorCode = Marshal.GetLastWin32Error()
+                            ' AdjustTokenPrivileges may return TRUE with ERROR_NOT_ALL_ASSIGNED.
+                            If Not adjusted OrElse errorCode <> 0 Then Throw New IOException("Strict WIM editing requires administrator backup, restore and security privileges.", New System.ComponentModel.Win32Exception(errorCode))
+                        Next
+                        ' Synchronous callback only. WindowsIdentity restores the
+                        ' prior caller token even when native capture throws.
+                        Return System.Security.Principal.WindowsIdentity.RunImpersonated(Of Integer)(imagingToken, operation)
+                    End Using
+                End Using
+            End Using
+        End Function
+
         Private Shared Sub ModifyPrivateWim(stage As String, imageIndex As Integer, imagePath As String, mode As FileEditMode, payload As String, cancellation As CancellationToken)
             Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
             Dim library = NativeLibrary.Load(dll)
@@ -603,7 +661,7 @@ Namespace IndependentDismGui
                             Dim add = Marshal.GetDelegateForFunctionPointer(Of AddTree)(NativeLibrary.GetExport(library, "wimlib_add_tree"))
                             ' STRICT_ACLS | NORPFIX | NO_UNSUPPORTED_EXCLUDE;
                             ' Add also sets NO_REPLACE. No implicit fallback.
-                            rc = add(handle, imageIndex, payload, imagePath, &H640 Or If(mode = FileEditMode.Add, &H2000, 0))
+                            rc = CaptureWithScopedPrivileges(Function() add(handle, imageIndex, payload, imagePath, &H640 Or If(mode = FileEditMode.Add, &H2000, 0)))
                         End If
                         cancellation.ThrowIfCancellationRequested()
                         If rc <> 0 Then Throw NativeFailure("modify private WIM", rc, errorText)
@@ -689,6 +747,7 @@ Namespace IndependentDismGui
                         ModifyPrivateWim(stage, imageIndex, imagePath, mode, payload, cancellation)
                         progress?.Report("Verifying edited WIM...")
                         cancellation.ThrowIfCancellationRequested()
+                        IndependentUpdateAccess.RequireFile(stage)
                         Using guard As New FileStream(stage, FileMode.Open, FileAccess.Read, FileShare.Read Or FileShare.Delete)
                             If EditHeader(guard) <> header Then Throw New InvalidDataException("Edited WIM identity/configuration changed.")
                             Dim entry As WimDirectoryEntry
