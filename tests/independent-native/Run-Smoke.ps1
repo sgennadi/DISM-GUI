@@ -333,3 +333,45 @@ if ($required -ne 192 -and $env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIR
         }
     }
 }
+
+
+# Independently drive the real published WIM 360 windows after the layout
+# diagnostic has established measured 192 DPI. Use the Windows PowerShell
+# desktop UIA assemblies just as the hosted display probe does.
+if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-hosted') {
+    $accepted192 = @(foreach ($name in @('required-192','required-192-after-settings')) {
+        $path = Join-Path $layoutReport $name
+        if (Test-Path -LiteralPath (Join-Path $path 'layout-evidence.json') -PathType Leaf) { $path }
+    })
+    if ($accepted192.Count -ne 1) { throw 'Interactive edit acceptance requires exactly one measured 192-DPI layout report.' }
+    $interactiveEvidence = Join-Path $layoutReport 'wim-edit-interactive.json'
+    $interactiveScript = Join-Path (Get-Location).Path 'tests/independent-native/Run-InteractiveWimEditSmoke.ps1'
+    $interactiveInfo = [Diagnostics.ProcessStartInfo]::new()
+    $interactiveInfo.FileName = (Get-Command powershell.exe -ErrorAction Stop).Source
+    $interactiveInfo.UseShellExecute = $false
+    $interactiveInfo.CreateNoWindow = $true
+    $interactiveInfo.RedirectStandardOutput = $true
+    $interactiveInfo.RedirectStandardError = $true
+    foreach ($argument in @('-NoProfile','-STA','-File',$interactiveScript,'-GuiExe',$guiExe,'-FixtureWim',$wim,'-LeftTree',$left,'-RightTree',$right,'-WorkRoot',$work,'-EvidencePath',$interactiveEvidence)) {
+        $interactiveInfo.ArgumentList.Add($argument)
+    }
+    $interactive = [Diagnostics.Process]::new()
+    $interactive.StartInfo = $interactiveInfo
+    $started = $false
+    try {
+        $started = $interactive.Start()
+        if (-not $started) { throw 'Interactive WIM edit smoke did not start.' }
+        $interactiveOutput = $interactive.StandardOutput.ReadToEndAsync()
+        $interactiveError = $interactive.StandardError.ReadToEndAsync()
+        if (-not $interactive.WaitForExit(420000)) { throw 'Interactive WIM edit smoke timed out.' }
+        if (-not $interactiveOutput.Wait(10000) -or -not $interactiveError.Wait(10000)) { throw 'Interactive smoke output timed out.' }
+        Write-Host $interactiveOutput.Result
+        if ($interactive.ExitCode -ne 0) { throw "Interactive WIM edit smoke exit=$($interactive.ExitCode): $($interactiveError.Result)" }
+        if (-not (Test-Path -LiteralPath $interactiveEvidence -PathType Leaf)) { throw 'Interactive WIM edit evidence missing.' }
+        $proof = Get-Content -LiteralPath $interactiveEvidence -Raw | ConvertFrom-Json
+        if ($proof.result -cne 'PASS' -or $proof.commit -cne $env:GITHUB_SHA -or $proof.architecture -cne $env:TARGET_ARCH -or $proof.dpi -ne 192) { throw 'Interactive WIM edit acceptance did not pass for this exact commit/architecture.' }
+    } finally {
+        if ($started -and -not $interactive.HasExited) { $interactive.Kill($true); $interactive.WaitForExit() }
+        $interactive.Dispose()
+    }
+}

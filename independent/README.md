@@ -330,3 +330,40 @@ screenshots. It does not click confirmation dialogs or perform GUI writes.
 Independent DISM/WIMGAPI readback of edited images, realistic large media
 performance, full interactive GUI acceptance, new exact-commit Windows CI
 and production signing/licensing gates remain outstanding.
+
+
+### WIM 360 interactive acceptance and Microsoft cross-reader (candidate)
+
+Exact commit `966b6b3eb9c339269b8edfe658e536cb4c220095` passed all 15 jobs
+in the five push workflows, checked on 2026-12-21:
+[native WIM smoke / measured 192 DPI](https://github.com/sgennadi/DISM-GUI/actions/runs/50682648858),
+[isolated compilation](https://github.com/sgennadi/DISM-GUI/actions/runs/50682648867),
+[release materials](https://github.com/sgennadi/DISM-GUI/actions/runs/50682648802),
+[build and disposable signed bundle](https://github.com/sgennadi/DISM-GUI/actions/runs/50682648767)
+and [real Windows servicing](https://github.com/sgennadi/DISM-GUI/actions/runs/50682648799).
+The native job logs confirm add/replace/delete with the original read-only
+browser worker live, cancellation before publication, unchanged input SHA-256,
+clean staging, and eleven directory browser controls at measured 192 DPI
+on x86, x64 and ARM64. The servicing logs confirm CopyINF, Include/Needs and
+standalone signed driver cases after commit/remount on real x64 and ARM64
+Windows. These are non-release results.
+
+The next mandatory native smoke drives the **published** application through
+the ordinary WIM 360 windows and file/confirmation dialogs at measured
+192 DPI on disposable hosted Windows only. There is no test editing mode
+or confirmation override. It checks Cancel as the default confirmation,
+cancel-before-write, actual add/replace/delete to three fresh WIMs, and the
+active Cancel edit button with a large test payload. After each successful
+edit, the system WIMGAPI opens the output read-only and applies both indexes
+with verification into new test directories. It compares the entire file and
+directory trees and each file's SHA-256 against the generated capture trees
+plus the exact requested change; the unchanged second index and absence of
+the deleted file are checked independently of wimlib. The readback adapts
+ISO-WCX's WIMCreateFile/LoadImage/ApplyImage read-only path and verified
+apply flags, with temporary imaging privileges confined to the isolated
+test process. No production ACL checks or signing/licensing policies are
+changed. The exact-commit layout evidence gate additionally requires the
+interactive result and the three distinct Microsoft reader output digests.
+This is a proposed acceptance test, not evidence of a successful run until
+the new exact-commit CI completes. It is not a large real-image throughput
+benchmark, physical 4K acceptance, or production release authorization.

@@ -11,7 +11,7 @@ Namespace IndependentDismGui
     Public NotInheritable Class MainWindow
         Inherits Form
 
-        Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM, ESD or first SWM part"}
+        Private ReadOnly imagePath As New TextBox() With {.Dock = DockStyle.Fill, .PlaceholderText = "Select a WIM, ESD or first SWM part", .AccessibleName = "Image path"}
         Private ReadOnly output As New TextBox() With {.Dock = DockStyle.Fill, .Multiline = True, .ReadOnly = True, .ScrollBars = ScrollBars.Both, .WordWrap = False}
         Private ReadOnly inspectButton As New Button() With {.Text = "Inspect image", .AutoSize = True}
         Private ReadOnly engine As New ComboBox() With {.DropDownStyle = ComboBoxStyle.DropDownList, .Width = 130, .DropDownWidth = 160}

@@ -45,6 +45,8 @@ jobs:
 
       - name: Require exact 192 DPI evidence
         shell: pwsh
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
         run: ./tests/independent-native/Run-LayoutEvidenceSmoke.ps1 -ReportDirectory ui-layout-report
 
       - uses: actions/upload-artifact@v7

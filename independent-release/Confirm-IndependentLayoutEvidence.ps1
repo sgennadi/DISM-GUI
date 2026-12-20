@@ -88,4 +88,27 @@ foreach ($snapshot in $data.snapshots) {
     } finally { $stream.Dispose() }
 }
 if ($expected.Count -ne 0) { throw 'Missing required snapshot.' }
-[pscustomobject]@{commit=$Commit;result='PASS';requiredDpi=192;snapshotsVerified=16;guiSha256=$data.guiSha256;fixtureSha256=$data.fixtureSha256;physical4KVerified=$false}
+# The same exact published GUI and fixture must also complete the real
+# confirmation/file dialogs and independent Microsoft WIMGAPI readback.
+$interactivePath = Join-Path $root 'wim-edit-interactive.json'
+if (-not (Test-Path -LiteralPath $interactivePath -PathType Leaf)) { throw 'Missing interactive WIM edit evidence.' }
+$interactive = Read-Text $interactivePath | ConvertFrom-Json
+if ($interactive.commit -cne $Commit -or $interactive.result -cne 'PASS' -or $interactive.dpi -ne 192 -or $interactive.architecture -cnotin @('x86','x64','arm64') -or $interactive.guiSha256 -cne $data.guiSha256 -or $interactive.fixtureSha256 -cne $data.fixtureSha256 -or $null -ne $interactive.error) { throw 'Interactive WIM edit identity or acceptance mismatch.' }
+$expectedActions = @('confirmation-cancel','add','replace','delete','active-cancel')
+$actions = @($interactive.completed)
+if ($actions.Count -ne $expectedActions.Count) { throw 'Incomplete interactive WIM edit actions.' }
+for ($i=0; $i -lt $actions.Count; $i++) {
+    if ($actions[$i] -cne $expectedActions[$i]) { throw 'Incomplete interactive WIM edit actions.' }
+}
+$readback = @($interactive.readback)
+if ($readback.Count -ne 3) { throw 'Incomplete independent WIMGAPI readback.' }
+$expectedPhases = @('add','replace','delete')
+$hashes = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+for ($i=0; $i -lt $readback.Count; $i++) {
+    $item = $readback[$i]
+    if ($item.phase -cne $expectedPhases[$i] -or $item.index1Entries -lt 1 -or $item.index2Entries -lt 1) { throw 'Incomplete independent WIMGAPI readback.' }
+    Assert-Sha256 $item.sha256
+    if (-not $hashes.Add($item.sha256)) { throw 'Duplicate WIMGAPI readback output hash.' }
+}
+if ($readback[0].index1Entries -ne $readback[1].index1Entries -or $readback[2].index1Entries -ne ($readback[0].index1Entries - 1) -or $readback[0].index2Entries -ne $readback[1].index2Entries -or $readback[0].index2Entries -ne $readback[2].index2Entries) { throw 'Independent WIMGAPI tree counts do not match the edit sequence.' }
+[pscustomobject]@{commit=$Commit;result='PASS';requiredDpi=192;snapshotsVerified=16;guiSha256=$data.guiSha256;fixtureSha256=$data.fixtureSha256;architecture=$interactive.architecture;interactiveEditActions=5;independentReadbacks=3;physical4KVerified=$false}

@@ -32,9 +32,9 @@ Namespace IndependentDismGui
         Private ReadOnly deleteFileButton As New Button() With {.Text = "Delete selected...", .AutoSize = True, .Enabled = False}
         Private ReadOnly cancelEditButton As New Button() With {.Text = "Cancel edit", .AutoSize = True, .Enabled = False}
         Private ReadOnly address As New TextBox() With {.ReadOnly = True, .Dock = DockStyle.Fill}
-        Private ReadOnly searchBox As New TextBox() With {.PlaceholderText = "Filter this folder", .Dock = DockStyle.Fill}
+        Private ReadOnly searchBox As New TextBox() With {.PlaceholderText = "Filter this folder", .Dock = DockStyle.Fill, .AccessibleName = "Filter this folder"}
         Private ReadOnly status As New Label() With {.AutoSize = True, .Dock = DockStyle.Fill}
-        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .MultiSelect = False, .VirtualMode = True, .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
+        Private ReadOnly grid As New DataGridView() With {.Dock = DockStyle.Fill, .ReadOnly = True, .AllowUserToAddRows = False, .AllowUserToDeleteRows = False, .RowHeadersVisible = False, .SelectionMode = DataGridViewSelectionMode.FullRowSelect, .MultiSelect = False, .VirtualMode = True, .AccessibleName = "WIM directory entries", .ClipboardCopyMode = DataGridViewClipboardCopyMode.EnableAlwaysIncludeHeaderText, .AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill}
 
         Public Sub New(image As String, index As Integer, Optional autoLoad As Boolean = True)
             source = Path.GetFullPath(image)
