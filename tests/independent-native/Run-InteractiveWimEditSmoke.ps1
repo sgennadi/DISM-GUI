@@ -12,6 +12,24 @@ param(
 )
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+# A Windows PowerShell child of pwsh may inherit PSModulePath entries
+# for PowerShell Core. Load only the inbox modules for this exact host.
+$env:PSModulePath = [IO.Path]::Combine($PSHOME,'Modules')
+foreach ($moduleName in @('Microsoft.PowerShell.Management','Microsoft.PowerShell.Utility')) {
+    $manifest = [IO.Path]::Combine($env:PSModulePath,$moduleName,$moduleName + '.psd1')
+    if (-not [IO.File]::Exists($manifest)) { throw "Missing Windows PowerShell inbox module: $moduleName" }
+    Import-Module -Name $manifest -ErrorAction Stop
+}
+function Read-Sha256([string]$LiteralPath) {
+    # Windows PowerShell does not need the Get-FileHash command/module;
+    # use the same read-only locked SHA-256 pattern as the native harness.
+    $algorithm = [Security.Cryptography.SHA256]::Create()
+    try {
+        $file = [IO.File]::Open($LiteralPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+        try { return [BitConverter]::ToString($algorithm.ComputeHash($file)).Replace('-','') }
+        finally { $file.Dispose() }
+    } finally { $algorithm.Dispose() }
+}
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Interactive WIM edit acceptance is limited to disposable hosted Windows runners.'
 }
@@ -28,7 +46,7 @@ foreach ($path in @($fixture,$left,$right,$gui)) {
 if ([IO.Path]::GetFileName($fixture) -cne 'fixture.wim' -or [IO.Path]::GetFileName($left) -cne 'left' -or [IO.Path]::GetFileName($right) -cne 'right') { throw 'Expected the generated native-smoke fixture and its source trees.' }
 $work = Join-Path $rootPath ('interactive-wim-edit-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $work
-$originalHash = (Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash
+$originalHash = (Read-Sha256 $fixture)
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
@@ -136,7 +154,7 @@ $desc = [Windows.Automation.TreeScope]::Descendants
 $nameProperty = [Windows.Automation.AutomationElement]::NameProperty
 $typeProperty = [Windows.Automation.AutomationElement]::ControlTypeProperty
 $proc = $null
-$state = [ordered]@{commit=$env:GITHUB_SHA;architecture=$env:TARGET_ARCH;guiSha256=(Get-FileHash -LiteralPath $gui -Algorithm SHA256).Hash;fixtureSha256=$originalHash;dpi=0;completed=@();readback=@();error=$null;result='FAIL'}
+$state = [ordered]@{commit=$env:GITHUB_SHA;architecture=$env:TARGET_ARCH;guiSha256=(Read-Sha256 $gui);fixtureSha256=$originalHash;dpi=0;completed=@();readback=@();error=$null;result='FAIL'}
 function Find-Window([string]$Title) {
     if ($null -eq $proc -or $proc.HasExited) { throw 'Published GUI exited unexpectedly.' }
     $condition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
@@ -339,7 +357,7 @@ function Tree-Map([string]$Directory) {
                 $map.Add($relative,'DIRECTORY')
                 $pending.Push($item)
             } else {
-                $map.Add($relative,(Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash)
+                $map.Add($relative,(Read-Sha256 $item.FullName))
             }
         }
     }
@@ -352,7 +370,7 @@ function Assert-Tree($Expected,$Actual,[string]$Caption) {
     }
 }
 function Verify-Readback([string]$Image,[string]$Phase,[string]$ExpectedEditHash) {
-    $before = (Get-FileHash -LiteralPath $Image -Algorithm SHA256).Hash
+    $before = (Read-Sha256 $Image)
     $temp = Join-Path $work "$Phase-temp"
     $one = Join-Path $work "$Phase-index1"
     $two = Join-Path $work "$Phase-index2"
@@ -366,7 +384,7 @@ function Verify-Readback([string]$Image,[string]$Phase,[string]$ExpectedEditHash
     $actual2 = Tree-Map $two
     Assert-Tree $expected1 $actual1 "$Phase index 1"
     Assert-Tree $expected2 $actual2 "$Phase index 2"
-    if ((Get-FileHash -LiteralPath $Image -Algorithm SHA256).Hash -cne $before) { throw 'Read-only WIMGAPI changed the edited WIM.' }
+    if ((Read-Sha256 $Image) -cne $before) { throw 'Read-only WIMGAPI changed the edited WIM.' }
     $state.readback += [ordered]@{phase=$Phase;sha256=$before;index1Entries=$actual1.Count;index2Entries=$actual2.Count}
     Write-Host "PASS: Microsoft WIMGAPI verified both complete trees and exact SHA-256 bytes for $Phase."
 }
@@ -393,7 +411,7 @@ try {
     $state.completed += 'add'
     Close-Window $browserTitle
     Close-Window $compareTitle
-    Verify-Readback $added 'add' (Get-FileHash -LiteralPath $payload -Algorithm SHA256).Hash
+    Verify-Readback $added 'add' (Read-Sha256 $payload)
 
     $browser = Open-Browser $added
     Select-EditedFile $browser
@@ -402,7 +420,7 @@ try {
     $state.completed += 'replace'
     Close-Window $browserTitle
     Close-Window $compareTitle
-    Verify-Readback $replaced 'replace' (Get-FileHash -LiteralPath $replacement -Algorithm SHA256).Hash
+    Verify-Readback $replaced 'replace' (Read-Sha256 $replacement)
 
     $browser = Open-Browser $replaced
     Select-EditedFile $browser
@@ -442,10 +460,10 @@ try {
     $mainHwnd = [IntPtr]$main.Current.NativeWindowHandle
     Post-Owned $mainHwnd 0x10 ([IntPtr]::Zero) ([IntPtr]::Zero)
     if (-not $proc.WaitForExit(15000)) { throw 'Published GUI did not close.' }
-    if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -cne $originalHash) { throw 'GUI changed the original WIM.' }
+    if ((Read-Sha256 $fixture) -cne $originalHash) { throw 'GUI changed the original WIM.' }
     foreach ($phase in $state.readback) {
         $path = switch ($phase.phase) { 'add' {$added} 'replace' {$replaced} 'delete' {$deleted} }
-        if ((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -cne $phase.sha256) { throw 'A subsequent GUI operation changed an earlier WIM.' }
+        if ((Read-Sha256 $path) -cne $phase.sha256) { throw 'A subsequent GUI operation changed an earlier WIM.' }
     }
     $state.result = 'PASS'
     Write-Host 'PASS: real WIM 360 dialogs, add/replace/delete and cancellation at measured 192 DPI; all original WIM bytes preserved.'
@@ -469,7 +487,7 @@ try {
         if (-not $proc.HasExited) { $proc.Kill(); $proc.WaitForExit() }
         $proc.Dispose()
     }
-    if ((Get-FileHash -LiteralPath $fixture -Algorithm SHA256).Hash -cne $originalHash) { $state.result='FAIL'; $state.error='Original WIM digest changed.' }
+    if ((Read-Sha256 $fixture) -cne $originalHash) { $state.result='FAIL'; $state.error='Original WIM digest changed.' }
     $state | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $EvidencePath -Encoding UTF8
     if ($state.result -eq 'PASS') {
         # Only this successful test's unique fixture workspace, never input WIMs.

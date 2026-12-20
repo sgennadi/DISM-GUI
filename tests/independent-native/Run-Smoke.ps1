@@ -350,6 +350,9 @@ if ($env:GITHUB_ACTIONS -eq 'true' -and $env:RUNNER_ENVIRONMENT -eq 'github-host
     $interactiveInfo.FileName = (Get-Command powershell.exe -ErrorAction Stop).Source
     $interactiveInfo.UseShellExecute = $false
     $interactiveInfo.CreateNoWindow = $true
+    # Windows PowerShell must initialize its own module path, not use
+    # PowerShell 7's inherited PSModulePath from the matrix shell.
+    $null = $interactiveInfo.Environment.Remove('PSModulePath')
     $interactiveInfo.RedirectStandardOutput = $true
     $interactiveInfo.RedirectStandardError = $true
     foreach ($argument in @('-NoProfile','-STA','-File',$interactiveScript,'-GuiExe',$guiExe,'-FixtureWim',$wim,'-LeftTree',$left,'-RightTree',$right,'-WorkRoot',$work,'-EvidencePath',$interactiveEvidence)) {
