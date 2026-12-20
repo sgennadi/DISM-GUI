@@ -584,11 +584,11 @@ Namespace IndependentDismGui
         End Structure
 
         <DllImport("advapi32.dll", SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
-        Private Shared Function OpenProcessToken(process As IntPtr, access As UInteger, ByRef token As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        Private Shared Function OpenProcessToken(process As IntPtr, access As UInteger, ByRef token As IntPtr) As <MarshalAs(UnmanagedType.Bool)> Boolean
         End Function
 
         <DllImport("advapi32.dll", SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
-        Private Shared Function DuplicateTokenEx(source As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle, access As UInteger, attributes As IntPtr, impersonationLevel As Integer, tokenType As Integer, ByRef token As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        Private Shared Function DuplicateTokenEx(source As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle, access As UInteger, attributes As IntPtr, impersonationLevel As Integer, tokenType As Integer, ByRef token As IntPtr) As <MarshalAs(UnmanagedType.Bool)> Boolean
         End Function
 
         <DllImport("advapi32.dll", SetLastError:=True, CharSet:=CharSet.Unicode, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
@@ -600,14 +600,19 @@ Namespace IndependentDismGui
         End Function
 
         Private Shared Function CaptureWithScopedPrivileges(operation As Func(Of Integer)) As Integer
-            Dim hostToken As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle = Nothing
+            ' Native AOT must not marshal a null SafeHandle as an in/out
+            ' argument. Receive the native output HANDLE as IntPtr, then
+            ' transfer ownership to SafeAccessTokenHandle immediately.
+            Dim hostHandle As IntPtr = IntPtr.Zero
             Using process = System.Diagnostics.Process.GetCurrentProcess()
-                If Not OpenProcessToken(process.Handle, &HAUI, hostToken) Then Throw New IOException("Cannot open WIM host token.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
-                Using hostToken
-                    Dim imagingToken As Microsoft.Win32.SafeHandles.SafeAccessTokenHandle = Nothing
+                If Not OpenProcessToken(process.Handle, &HAUI, hostHandle) Then Throw New IOException("Cannot open WIM host token.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
+                Using hostToken As New Microsoft.Win32.SafeHandles.SafeAccessTokenHandle(hostHandle)
+                    If hostToken.IsInvalid Then Throw New IOException("Host token handle is invalid.")
+                    Dim imagingHandle As IntPtr = IntPtr.Zero
                     ' QUERY | IMPERSONATE | ADJUST_PRIVILEGES; SecurityImpersonation, TokenImpersonation.
-                    If Not DuplicateTokenEx(hostToken, &H2CUI, IntPtr.Zero, 2, 2, imagingToken) Then Throw New IOException("Cannot duplicate WIM imaging token.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
-                    Using imagingToken
+                    If Not DuplicateTokenEx(hostToken, &H2CUI, IntPtr.Zero, 2, 2, imagingHandle) Then Throw New IOException("Cannot duplicate WIM imaging token.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
+                    Using imagingToken As New Microsoft.Win32.SafeHandles.SafeAccessTokenHandle(imagingHandle)
+                        If imagingToken.IsInvalid Then Throw New IOException("Imaging token handle is invalid.")
                         For Each privilege In New String() {"SeBackupPrivilege", "SeRestorePrivilege", "SeSecurityPrivilege"}
                             Dim state As New EditTokenPrivilege With {.Count = 1UI, .Attributes = 2UI}
                             If Not LookupPrivilegeValueW(Nothing, privilege, state.Luid) Then Throw New IOException("Cannot resolve WIM imaging privilege.", New System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error()))
