@@ -71,6 +71,23 @@ public static class EditSmokeWin32 {
     static extern int GetWindowTextLength(IntPtr hwnd);
     [DllImport("user32.dll",CharSet=CharSet.Unicode),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int count);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool EnumChildWindows(IntPtr parent,EnumWindowsProc callback,IntPtr lparam);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern int GetDlgCtrlID(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern int GetClassName(IntPtr hwnd,StringBuilder text,int count);
+    static string ClassName(IntPtr hwnd) {
+        StringBuilder value=new StringBuilder(256);
+        return GetClassName(hwnd,value,value.Capacity)>0 ? value.ToString() : "";
+    }
+    static string Caption(IntPtr hwnd) {
+        int length=GetWindowTextLength(hwnd);
+        if (length<=0) return "";
+        StringBuilder value=new StringBuilder(length+1);
+        GetWindowText(hwnd,value,value.Capacity);
+        return value.ToString();
+    }
     // UIA may expose an owned modal form beneath its owner instead of as a
     // desktop child. Enumerate actual visible top-level HWNDs first, restricted
     // to this disposable process and exact caption, then bind to UIA by HWND.
@@ -90,6 +107,48 @@ public static class EditSmokeWin32 {
         };
         if (!EnumWindows(callback,IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error(),"EnumWindows failed");
         return matches.ToArray();
+    }
+    // The hosted Windows accessibility providers expose the common-dialog
+    // filename and Open controls as Pane, not Edit and Button. Bind the visible,
+    // enabled native child in that *exact* owned dialog. Standard Explorer
+    // common-dialog IDs from dlgs.h/winuser.h: cmb13=0x47C, edt1=0x480, IDOK=1.
+    // See Microsoft Learn, "Open and Save As Dialog Boxes".
+    public static IntPtr[] FindFileDialogControls(IntPtr dialog,uint processId,bool filename,string caption) {
+        List<IntPtr> matches=new List<IntPtr>();
+        uint dialogOwner;
+        if (GetWindowThreadProcessId(dialog,out dialogOwner)==0 || dialogOwner!=processId || !IsWindowVisible(dialog))
+            return matches.ToArray();
+        EnumChildWindows(dialog,delegate(IntPtr hwnd,IntPtr ignored) {
+            uint owner;
+            if (GetWindowThreadProcessId(hwnd,out owner)==0 || owner!=processId || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd))
+                return true;
+            string kind=ClassName(hwnd);
+            if (filename && String.Equals(kind,"Edit",StringComparison.OrdinalIgnoreCase)) {
+                // The actual Edit can be nested in multiple combo/host HWNDs
+                // with cmb13; walk parents only within the chosen dialog.
+                for (IntPtr current=hwnd; current!=IntPtr.Zero && current!=dialog; current=GetAncestor(current,1)) {
+                    int id=GetDlgCtrlID(current);
+                    if (id==0x47C || id==0x480) { matches.Add(hwnd); break; }
+                }
+            } else if (!filename && GetDlgCtrlID(hwnd)==1 && String.Equals(kind,"Button",StringComparison.OrdinalIgnoreCase) &&
+                       String.Equals(Caption(hwnd).Replace("&",""),caption,StringComparison.OrdinalIgnoreCase)) {
+                matches.Add(hwnd);
+            }
+            return true;
+        },IntPtr.Zero);
+        return matches.ToArray();
+    }
+    public static string[] DescribeDialogChildren(IntPtr dialog,uint processId) {
+        List<string> children=new List<string>();
+        EnumChildWindows(dialog,delegate(IntPtr hwnd,IntPtr ignored) {
+            uint owner;
+            if (GetWindowThreadProcessId(hwnd,out owner)==0 || owner!=processId || !IsWindowVisible(hwnd))
+                return true;
+            if (children.Count<120)
+                children.Add("HWND="+hwnd+" | class="+ClassName(hwnd)+" | id="+GetDlgCtrlID(hwnd)+" | enabled="+IsWindowEnabled(hwnd)+" | "+Caption(hwnd));
+            return true;
+        },IntPtr.Zero);
+        return children.ToArray();
     }
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -255,11 +314,14 @@ function Set-EditValue($Edit,[string]$Text) {
             if ($pattern.Current.Value -ceq $Text) { return }
         } catch { Write-Host ('UIA ValuePattern unavailable; trying owned native edit: ' + $_.Exception.Message) }
     }
-    # Some classic textbox providers omit ValuePattern. Use the native,
-    # process-owned edit control and verify the resulting text, not SendKeys
-    # to whichever application happens to have focus.
-    $handle = [IntPtr]$Edit.Current.NativeWindowHandle
+    # Some classic textbox providers omit ValuePattern.
+    Set-NativeEditValue ([IntPtr]$Edit.Current.NativeWindowHandle) $Text
+}
+function Set-NativeEditValue([IntPtr]$handle,[string]$Text) {
+    # Verify the resulting text, not SendKeys to whichever application
+    # happens to have focus.
     Assert-Owned $handle
+    if (-not [EditSmokeWin32]::IsWindowEnabled($handle)) { throw 'Refusing disabled native edit field.' }
     $buffer = [Runtime.InteropServices.Marshal]::StringToHGlobalUni($Text)
     $read = [Runtime.InteropServices.Marshal]::AllocHGlobal(($Text.Length + 2) * 2)
     try {
@@ -282,11 +344,45 @@ function File-NameEdit($Dialog) {
         if ($matches.Count -eq 1) { return $matches[0] }
     }
 }
+function Find-DialogNativeControl([IntPtr]$Dialog,[bool]$FileName,[string]$Command) {
+    Assert-Owned $Dialog
+    $controls = @([EditSmokeWin32]::FindFileDialogControls($Dialog,[uint32]$proc.Id,$FileName,$Command))
+    if ($controls.Count -gt 1) { throw "Ambiguous native dialog controls (filename=$FileName, command=$Command): $($controls.Count)" }
+    if ($controls.Count -eq 1) {
+        Assert-Owned $controls[0]
+        if ([EditSmokeWin32]::GetAncestor($controls[0],2) -ne $Dialog) { throw 'Native control is outside the exact file dialog.' }
+        return $controls[0]
+    }
+}
 function Choose-File([string]$Title,[string]$Path,[string]$Command) {
     $dialog = Window $Title
-    $field = Wait-Value { File-NameEdit $dialog } "file-name field in $Title"
-    Set-EditValue $field $Path
-    Click (Button $dialog $Command)
+    $hwnd = [IntPtr]$dialog.Current.NativeWindowHandle
+    Assert-Owned $hwnd
+    $field = Wait-Value {
+        $uia = File-NameEdit $dialog
+        if ($null -ne $uia) { return $uia }
+        Find-DialogNativeControl $hwnd $true ''
+    } "file-name field in $Title"
+    if ($field -is [IntPtr]) {
+        Set-NativeEditValue $field $Path
+        Write-Host "Native common-dialog filename control verified: $Title"
+    } else {
+        Set-EditValue $field $Path
+    }
+    $buttonControl = Wait-Value {
+        $uia = Find-Named $dialog $Command ([Windows.Automation.ControlType]::Button)
+        if ($null -ne $uia) { return $uia }
+        Find-DialogNativeControl $hwnd $false $Command
+    } "command '$Command' in $Title"
+    if ($buttonControl -is [IntPtr]) {
+        Assert-Owned $buttonControl
+        if (-not [EditSmokeWin32]::IsWindowEnabled($buttonControl)) { throw 'Refusing disabled native common-dialog button.' }
+        $null = [EditSmokeWin32]::SetForegroundWindow($hwnd)
+        Post-Owned $buttonControl 0xF5 ([IntPtr]::Zero) ([IntPtr]::Zero)
+        Write-Host "Clicked native common-dialog button: $Command"
+    } else {
+        Click $buttonControl
+    }
 }
 function Close-Window([string]$Title) {
     $window = Window $Title
@@ -512,6 +608,11 @@ try {
                 Assert-Owned $hwnd
                 $top = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
                 Write-Host ('Edit smoke window: ' + $top.Current.Name + ' | HWND=' + $hwnd)
+                if ($top.Current.Name -in @('Select file to add','Select replacement file','Save edited copy as a new WIM')) {
+                    foreach ($native in [EditSmokeWin32]::DescribeDialogChildren($hwnd,[uint32]$proc.Id)) {
+                        Write-Host ('  Native child: ' + $native)
+                    }
+                }
                 foreach ($control in @($top.FindAll($desc,$all) | Select-Object -First 60)) {
                     try { Write-Host ('  ' + $control.Current.ControlType.ProgrammaticName + ' | ' + $control.Current.Name + ' | id=' + $control.Current.AutomationId) } catch {}
                 }
