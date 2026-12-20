@@ -464,6 +464,270 @@ Namespace IndependentDismGui
             End Try
         End Function
 
+
+        ' Adapted from our BSD-licensed ISO-WCX direct WIM transaction
+        ' (src/wim_edit.cpp). Keep the original read-locked, edit only a
+        ' private sibling copy, verify it, then publish under a NEW name.
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function AddTree(handle As IntPtr, index As Integer, <MarshalAs(UnmanagedType.LPWStr)> source As String, <MarshalAs(UnmanagedType.LPWStr)> target As String, flags As Integer) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function DeletePath(handle As IntPtr, index As Integer, <MarshalAs(UnmanagedType.LPWStr)> target As String, flags As Integer) As Integer
+        <UnmanagedFunctionPointer(CallingConvention.Cdecl)>
+        Private Delegate Function OverwriteWim(handle As IntPtr, flags As Integer, threads As UInteger) As Integer
+
+        Friend Enum FileEditMode
+            Add
+            Replace
+            Delete
+        End Enum
+
+        <StructLayout(LayoutKind.Sequential, CharSet:=CharSet.Unicode)>
+        Private Structure FindStreamData
+            Public Length As Long
+            <MarshalAs(UnmanagedType.ByValTStr, SizeConst:=296)>
+            Public Name As String
+        End Structure
+
+        <DllImport("kernel32.dll", CharSet:=CharSet.Unicode, SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function FindFirstStreamW(path As String, level As Integer, ByRef data As FindStreamData, flags As UInteger) As IntPtr
+        End Function
+        <DllImport("kernel32.dll", CharSet:=CharSet.Unicode, SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function FindNextStreamW(handle As IntPtr, ByRef data As FindStreamData) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        End Function
+        <DllImport("kernel32.dll", SetLastError:=True, ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
+        Private Shared Function FindClose(handle As IntPtr) As <MarshalAs(UnmanagedType.Bool)> Boolean
+        End Function
+
+        Private Shared Sub RequireOrdinaryPayload(pathValue As String)
+            Dim info As New FileInfo(pathValue)
+            IndependentUpdatePayloadLease.CheckDirectory(info.Directory)
+            If Not info.Exists OrElse (info.Attributes And (FileAttributes.Directory Or FileAttributes.ReparsePoint Or FileAttributes.Encrypted Or FileAttributes.Offline Or FileAttributes.Device)) <> 0 Then Throw New IOException("Select an ordinary local file.")
+            Dim data As New FindStreamData()
+            Dim handle = FindFirstStreamW(pathValue, 0, data, 0UI)
+            If handle = New IntPtr(-1) Then Throw New IOException("Cannot verify input data streams.")
+            Try
+                If data.Name <> "::$DATA" Then Throw New IOException("Input has unsupported named streams.")
+                Dim more = FindNextStreamW(handle, data)
+                Dim err = Marshal.GetLastWin32Error()
+                If more OrElse err <> 38 Then Throw New IOException("Input has additional or unverified data streams.")
+            Finally
+                FindClose(handle)
+            End Try
+        End Sub
+
+        Private Shared Sub ValidateEditPath(imagePath As String)
+            If String.IsNullOrEmpty(imagePath) OrElse Not imagePath.StartsWith("\", StringComparison.Ordinal) OrElse imagePath.Length > 32700 Then Throw New ArgumentException("Enter an absolute file path in the image.")
+            For Each component In imagePath.Substring(1).Split("\"c)
+                If component.Length = 0 OrElse component = "." OrElse component = ".." OrElse component <> component.TrimEnd(" "c, "."c) OrElse component.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 OrElse System.Text.RegularExpressions.Regex.IsMatch(component.Split("."c)(0), "^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$", System.Text.RegularExpressions.RegexOptions.IgnoreCase) Then Throw New ArgumentException("Unsafe image path component.")
+            Next
+        End Sub
+
+        ' Inspect long and DOS names, even when native lookup is case-sensitive.
+        ' Reject ambiguous aliases, hardlinks, ADS and special file attributes.
+        Private Shared Function InspectEditChild(library As IntPtr, handle As IntPtr, errorText As GetErrorString, index As Integer, parent As String, name As String, directoryExpected As Boolean, cancellation As CancellationToken) As Boolean
+            Dim iterate = Marshal.GetDelegateForFunctionPointer(Of IterateDirectory)(NativeLibrary.GetExport(library, "wimlib_iterate_dir_tree"))
+            Dim match = False
+            Dim unsafe = False
+            Dim count = 0
+            Dim callbackError As Exception = Nothing
+            Dim callback As DirectoryCallback = Function(entry, context)
+                Try
+                    If cancellation.IsCancellationRequested Then Return 1
+                    count += 1
+                    If entry = IntPtr.Zero OrElse count > MaxDirectoryEntries Then Throw New InvalidDataException("Cannot verify all directory aliases.")
+                    Dim longName = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry))
+                    Dim shortName = Marshal.PtrToStringUni(Marshal.ReadIntPtr(entry, IntPtr.Size))
+                    If Not String.Equals(name, longName, StringComparison.OrdinalIgnoreCase) AndAlso Not String.Equals(name, shortName, StringComparison.OrdinalIgnoreCase) Then Return 0
+                    If match OrElse Not String.Equals(name, longName, StringComparison.Ordinal) Then
+                        unsafe = True
+                        Return 0
+                    End If
+                    match = True
+                    Dim attributes = Marshal.ReadInt32(entry, 6 * IntPtr.Size)
+                    Dim links = Marshal.ReadInt32(entry, 6 * IntPtr.Size + 8)
+                    Dim streams = Marshal.ReadInt32(entry, 6 * IntPtr.Size + 12)
+                    If directoryExpected Then
+                        If (attributes And &H10) = 0 OrElse (attributes And &H400) <> 0 Then unsafe = True
+                    Else
+                        If Not String.IsNullOrEmpty(shortName) OrElse links <> 1 OrElse streams <> 0 OrElse (attributes And (&H10 Or &H40 Or &H400 Or &H1000 Or &H4000)) <> 0 Then unsafe = True
+                    End If
+                    Return 0
+                Catch ex As Exception
+                    callbackError = ex
+                    Return 1
+                End Try
+            End Function
+            Dim rc = iterate(handle, index, parent, ChildrenOnly, callback, IntPtr.Zero)
+            GC.KeepAlive(callback)
+            cancellation.ThrowIfCancellationRequested()
+            If callbackError IsNot Nothing Then Throw New IOException("Image edit preflight failed.", callbackError)
+            If rc <> 0 Then Throw NativeFailure("inspect edit aliases", rc, errorText)
+            If unsafe Then Throw New IOException("Ambiguous or unsupported image entry.")
+            Return match
+        End Function
+
+        Private Shared Sub ModifyPrivateWim(stage As String, imageIndex As Integer, imagePath As String, mode As FileEditMode, payload As String, cancellation As CancellationToken)
+            Dim dll = Path.Combine(AppContext.BaseDirectory, "native", RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant(), "libwim-15.dll")
+            Dim library = NativeLibrary.Load(dll)
+            Try
+                If Not SupportsStreamAbi(library) Then Throw New NotSupportedException("Unsupported wimlib edit ABI.")
+                Dim init = Marshal.GetDelegateForFunctionPointer(Of GlobalInit)(NativeLibrary.GetExport(library, "wimlib_global_init"))
+                Dim cleanup = Marshal.GetDelegateForFunctionPointer(Of GlobalCleanup)(NativeLibrary.GetExport(library, "wimlib_global_cleanup"))
+                Dim openImage = Marshal.GetDelegateForFunctionPointer(Of OpenWim)(NativeLibrary.GetExport(library, "wimlib_open_wim"))
+                Dim free = Marshal.GetDelegateForFunctionPointer(Of FreeWim)(NativeLibrary.GetExport(library, "wimlib_free"))
+                Dim errorText = Marshal.GetDelegateForFunctionPointer(Of GetErrorString)(NativeLibrary.GetExport(library, "wimlib_get_error_string"))
+                Dim register = Marshal.GetDelegateForFunctionPointer(Of RegisterProgress)(NativeLibrary.GetExport(library, "wimlib_register_progress_function"))
+                Dim rc = init(ReadOnlyInitFlags)
+                If rc <> 0 Then Throw NativeFailure("edit initialization", rc, errorText)
+                Try
+                    Dim handle As IntPtr = IntPtr.Zero
+                    rc = openImage(stage, 6, handle) ' ERROR_IF_SPLIT | WRITE_ACCESS
+                    If rc <> 0 Then Throw NativeFailure("open private edit copy", rc, errorText)
+                    If handle = IntPtr.Zero Then Throw New IOException("Empty edit handle.")
+                    Dim callback As ProgressCallback = Function(message, info, context) If(cancellation.IsCancellationRequested, 1, 0)
+                    Try
+                        register(handle, callback, IntPtr.Zero)
+                        Dim parts = imagePath.Substring(1).Split("\"c)
+                        Dim parent = "\"
+                        For i As Integer = 0 To parts.Length - 2
+                            If Not InspectEditChild(library, handle, errorText, imageIndex, parent, parts(i), True, cancellation) Then Throw New IOException("Image parent directory is missing.")
+                            parent = parent.TrimEnd("\"c) & "\" & parts(i)
+                        Next
+                        Dim exists = InspectEditChild(library, handle, errorText, imageIndex, parent, parts(parts.Length - 1), False, cancellation)
+                        If (mode = FileEditMode.Add AndAlso exists) OrElse (mode <> FileEditMode.Add AndAlso Not exists) Then Throw New IOException("File existence does not match the selected edit operation.")
+                        cancellation.ThrowIfCancellationRequested()
+                        If mode = FileEditMode.Delete Then
+                            Dim remove = Marshal.GetDelegateForFunctionPointer(Of DeletePath)(NativeLibrary.GetExport(library, "wimlib_delete_path"))
+                            rc = remove(handle, imageIndex, imagePath, 0) ' Never recursive or forced.
+                        Else
+                            Dim add = Marshal.GetDelegateForFunctionPointer(Of AddTree)(NativeLibrary.GetExport(library, "wimlib_add_tree"))
+                            ' STRICT_ACLS | NORPFIX | NO_UNSUPPORTED_EXCLUDE;
+                            ' Add also sets NO_REPLACE. No implicit fallback.
+                            rc = add(handle, imageIndex, payload, imagePath, &H640 Or If(mode = FileEditMode.Add, &H2000, 0))
+                        End If
+                        cancellation.ThrowIfCancellationRequested()
+                        If rc <> 0 Then Throw NativeFailure("modify private WIM", rc, errorText)
+                        Dim persist = Marshal.GetDelegateForFunctionPointer(Of OverwriteWim)(NativeLibrary.GetExport(library, "wimlib_overwrite"))
+                        rc = persist(handle, &H20, 0UI) ' FSYNC, preserve compression/integrity policy.
+                        cancellation.ThrowIfCancellationRequested()
+                        If rc <> 0 Then Throw NativeFailure("persist private WIM", rc, errorText)
+                    Finally
+                        free(handle)
+                        GC.KeepAlive(callback)
+                    End Try
+                Finally
+                    cleanup()
+                End Try
+            Finally
+                NativeLibrary.Free(library)
+            End Try
+        End Sub
+
+        Private Shared Function EditHeader(stream As FileStream) As String
+            stream.Position = 0
+            Dim header(47) As Byte
+            stream.ReadExactly(header)
+            Dim flags = BitConverter.ToUInt32(header, 16)
+            If BitConverter.ToUInt32(header, 12) <> &H10D00UI OrElse (flags And &H8003CUI) <> 0UI Then Throw New IOException("Only standard standalone non-solid writable WIM files are supported.")
+            ' Header version, flags, chunk size, GUID and index count.
+            Return Convert.ToHexString(header, 12, 36)
+        End Function
+
+        Friend Shared Function EditFileToNewWim(image As String, imageIndex As Integer, imagePath As String, mode As FileEditMode, payload As String, output As String, cancellation As CancellationToken, Optional progress As IProgress(Of String) = Nothing) As String
+            ValidateEditPath(imagePath)
+            If Not [Enum].IsDefined(mode) Then Throw New ArgumentException("Unknown WIM edit mode.")
+            cancellation.ThrowIfCancellationRequested()
+            Dim source = Path.GetFullPath(image)
+            Dim target = Path.GetFullPath(output)
+            If Not Path.IsPathFullyQualified(output) OrElse target.StartsWith("\\", StringComparison.Ordinal) OrElse source.StartsWith("\\", StringComparison.Ordinal) OrElse Not String.Equals(Path.GetExtension(target), ".wim", StringComparison.OrdinalIgnoreCase) OrElse Not String.Equals(Path.GetExtension(source), ".wim", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Choose standard WIM input and a new absolute local WIM output.")
+            ValidateEditPath("\" & Path.GetFileName(target))
+            Dim parent = Path.GetDirectoryName(target)
+            IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(parent))
+            IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(Path.GetDirectoryName(source)))
+            If (File.GetAttributes(source) And FileAttributes.ReparsePoint) <> 0 Then Throw New IOException("Reparse-point WIM source is unsupported.")
+            Dim volume As New DriveInfo(Path.GetPathRoot(target))
+            If volume.DriveType <> DriveType.Fixed OrElse Not String.Equals(volume.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase) Then Throw New IOException("Output requires local fixed NTFS storage.")
+            If File.Exists(target) OrElse Directory.Exists(target) Then Throw New IOException("Edit refuses to overwrite an existing output.")
+            Dim stageDirectory = Path.Combine(parent, ".dism-gui-edit-" & Guid.NewGuid().ToString("N"))
+            Dim stage = Path.Combine(stageDirectory, "image.wim")
+            Dim owned = False
+            Dim published = False
+            Dim payloadGuard As FileStream = Nothing
+            Try
+                SyncLock NativeGate
+                    Using archive As New WimReadArchive(source), sourceGuard As New FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read)
+                        If archive.Paths.Count <> 1 OrElse imageIndex < 1 OrElse imageIndex > archive.ImageCount OrElse Not archive.BootIndex.HasValue Then Throw New IOException("Invalid standalone WIM or index.")
+                        Dim header = EditHeader(sourceGuard)
+                        Dim expectedHash As String = Nothing
+                        If mode <> FileEditMode.Delete Then
+                            If Not Path.IsPathFullyQualified(payload) OrElse payload.StartsWith("\\", StringComparison.Ordinal) Then Throw New IOException("Choose an absolute local input file.")
+                            payload = Path.GetFullPath(payload)
+                            If payload.Substring(Path.GetPathRoot(payload).Length).Contains(":"c) Then Throw New IOException("Named input streams are unsupported.")
+                            payloadGuard = New FileStream(payload, FileMode.Open, FileAccess.Read, FileShare.Read)
+                            RequireOrdinaryPayload(payload)
+                            expectedHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(payloadGuard))
+                        End If
+                        Dim payloadBytes = If(payloadGuard Is Nothing, 0L, payloadGuard.Length)
+                        Dim reserve = Math.Max(134217728L, Math.Min(sourceGuard.Length \ 8, 1073741824L))
+                        If volume.AvailableFreeSpace - reserve - sourceGuard.Length < payloadBytes Then Throw New IOException("Insufficient free space for private WIM edit.")
+                        IndependentUpdateAccess.CreatePrivateRoot(stageDirectory)
+                        owned = True
+                        progress?.Report("Copying WIM to protected staging...")
+                        sourceGuard.Position = 0
+                        Using copy As New FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None)
+                            Dim buffer(1048575) As Byte
+                            Do
+                                cancellation.ThrowIfCancellationRequested()
+                                Dim n = sourceGuard.Read(buffer, 0, buffer.Length)
+                                If n = 0 Then Exit Do
+                                copy.Write(buffer, 0, n)
+                            Loop
+                            copy.Flush(True)
+                        End Using
+                        IndependentUpdateAccess.RequireFile(stage)
+                        progress?.Report("Editing private WIM without mounting...")
+                        ModifyPrivateWim(stage, imageIndex, imagePath, mode, payload, cancellation)
+                        progress?.Report("Verifying edited WIM...")
+                        cancellation.ThrowIfCancellationRequested()
+                        Using guard As New FileStream(stage, FileMode.Open, FileAccess.Read, FileShare.Read Or FileShare.Delete)
+                            If EditHeader(guard) <> header Then Throw New InvalidDataException("Edited WIM identity/configuration changed.")
+                            Dim entry As WimDirectoryEntry
+                            Using edited As New WimReadArchive(stage)
+                                If edited.ImageCount <> archive.ImageCount OrElse Not edited.BootIndex.HasValue OrElse edited.BootIndex.Value <> archive.BootIndex.Value Then Throw New InvalidDataException("Edited index layout or boot index changed.")
+                                entry = ReadNative(Of WimDirectoryEntry)(edited, Function(library, handle, errorText, count) ReadExactEntry(library, handle, errorText, imageIndex, imagePath, cancellation))
+                            End Using
+                            If mode = FileEditMode.Delete Then
+                                If entry IsNot Nothing Then Throw New InvalidDataException("Deleted file is still present.")
+                            Else
+                                If entry Is Nothing OrElse WimFileHash.ComputeAsync(stage, imageIndex, entry, cancellation).GetAwaiter().GetResult() <> expectedHash Then Throw New InvalidDataException("Edited file bytes do not match input.")
+                            End If
+                            If VerifyIntegrity(stage, cancellation) <> archive.ImageCount Then Throw New InvalidDataException("Edited WIM resource verification failed.")
+                            cancellation.ThrowIfCancellationRequested()
+                            IndependentUpdateAccess.RequireDirectory(stageDirectory, True)
+                            IndependentUpdatePayloadLease.CheckDirectory(New DirectoryInfo(parent))
+                            File.Move(stage, target, False)
+                            published = True
+                        End Using
+                    End Using
+                End SyncLock
+                Return target
+            Finally
+                If payloadGuard IsNot Nothing Then payloadGuard.Dispose()
+                If owned Then
+                    Try
+                        IndependentUpdateAccess.RequireDirectory(stageDirectory, True)
+                        If Not published AndAlso File.Exists(stage) Then
+                            IndependentUpdateAccess.RequireFile(stage)
+                            File.Delete(stage)
+                        End If
+                        Directory.Delete(stageDirectory, False)
+                    Catch ex As Exception
+                        System.Diagnostics.Trace.TraceWarning("WIM edit staging cleanup requires review: " & ex.Message)
+                    End Try
+                End If
+            End Try
+        End Function
+
         Public Shared Function VerifyIntegrity(image As String, cancellation As CancellationToken) As Integer
             SyncLock NativeGate
                 cancellation.ThrowIfCancellationRequested()
