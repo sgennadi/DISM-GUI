@@ -51,7 +51,9 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms
 Add-Type -TypeDefinition @'
 using System;
 using System.ComponentModel;
+using System.Collections.Generic;
 using System.IO;
+using System.Text;
 using System.Runtime.InteropServices;
 public static class EditSmokeWin32 {
     [DllImport("user32.dll",SetLastError=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -60,6 +62,35 @@ public static class EditSmokeWin32 {
     public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern bool IsWindowEnabled(IntPtr hwnd);
+    delegate bool EnumWindowsProc(IntPtr hwnd,IntPtr lparam);
+    [DllImport("user32.dll",SetLastError=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool EnumWindows(EnumWindowsProc callback,IntPtr lparam);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern int GetWindowTextLength(IntPtr hwnd);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern int GetWindowText(IntPtr hwnd,StringBuilder text,int count);
+    // UIA may expose an owned modal form beneath its owner instead of as a
+    // desktop child. Enumerate actual visible top-level HWNDs first, restricted
+    // to this disposable process and exact caption, then bind to UIA by HWND.
+    public static IntPtr[] FindVisibleWindows(uint processId,string title) {
+        List<IntPtr> matches=new List<IntPtr>();
+        EnumWindowsProc callback=delegate(IntPtr hwnd,IntPtr ignored) {
+            uint owner;
+            if (GetWindowThreadProcessId(hwnd,out owner)==0 || owner!=processId || !IsWindowVisible(hwnd))
+                return true;
+            int length=GetWindowTextLength(hwnd);
+            if (length<=0) return true;
+            StringBuilder caption=new StringBuilder(length+1);
+            if (GetWindowText(hwnd,caption,caption.Capacity)>0 &&
+                (String.IsNullOrEmpty(title) || String.Equals(caption.ToString(),title,StringComparison.Ordinal)))
+                matches.Add(hwnd);
+            return true;
+        };
+        if (!EnumWindows(callback,IntPtr.Zero)) throw new Win32Exception(Marshal.GetLastWin32Error(),"EnumWindows failed");
+        return matches.ToArray();
+    }
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
@@ -147,9 +178,7 @@ public static class EditSmokeWin32 {
 }
 '@
 $null = [EditSmokeWin32]::SetThreadDpiAwarenessContext([IntPtr](-4))
-$desktop = [Windows.Automation.AutomationElement]::RootElement
 $all = [Windows.Automation.Condition]::TrueCondition
-$children = [Windows.Automation.TreeScope]::Children
 $desc = [Windows.Automation.TreeScope]::Descendants
 $nameProperty = [Windows.Automation.AutomationElement]::NameProperty
 $typeProperty = [Windows.Automation.AutomationElement]::ControlTypeProperty
@@ -157,11 +186,17 @@ $proc = $null
 $state = [ordered]@{commit=$env:GITHUB_SHA;architecture=$env:TARGET_ARCH;guiSha256=(Read-Sha256 $gui);fixtureSha256=$originalHash;dpi=0;completed=@();readback=@();error=$null;result='FAIL'}
 function Find-Window([string]$Title) {
     if ($null -eq $proc -or $proc.HasExited) { throw 'Published GUI exited unexpectedly.' }
-    $condition = [Windows.Automation.AndCondition]::new([Windows.Automation.Condition[]]@(
-        [Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$proc.Id),
-        [Windows.Automation.PropertyCondition]::new($nameProperty,$Title)))
-    $windows = @($desktop.FindAll($children,$condition) | Where-Object { -not $_.Current.IsOffscreen })
-    if ($windows.Count -eq 1) { return $windows[0] }
+    # On all three Windows runner architectures the actual WIM 360 modal
+    # is a descendant of MainWindow in UIA, not a direct desktop child.
+    # Native EnumWindows includes owned top-level forms and file dialogs.
+    $windows = @([EditSmokeWin32]::FindVisibleWindows([uint32]$proc.Id,$Title))
+    if ($windows.Count -gt 1) { throw "Ambiguous visible GUI windows with caption '$Title': $($windows.Count)" }
+    if ($windows.Count -eq 1) {
+        Assert-Owned $windows[0]
+        $window = [Windows.Automation.AutomationElement]::FromHandle($windows[0])
+        if ($null -eq $window -or $window.Current.ProcessId -ne $proc.Id) { throw "Cannot bind the owned GUI window '$Title' to UI Automation." }
+        return $window
+    }
 }
 function Wait-Value([scriptblock]$Probe,[string]$What,[int]$Seconds=30) {
     $until = [DateTime]::UtcNow.AddSeconds($Seconds)
@@ -473,8 +508,10 @@ try {
     # Windows changes its accessibility provider or a native dialog fails.
     if ($null -ne $proc -and -not $proc.HasExited) {
         try {
-            foreach ($top in $desktop.FindAll($children,[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$proc.Id))) {
-                Write-Host ('Edit smoke window: ' + $top.Current.Name)
+            foreach ($hwnd in [EditSmokeWin32]::FindVisibleWindows([uint32]$proc.Id,$null)) {
+                Assert-Owned $hwnd
+                $top = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
+                Write-Host ('Edit smoke window: ' + $top.Current.Name + ' | HWND=' + $hwnd)
                 foreach ($control in @($top.FindAll($desc,$all) | Select-Object -First 60)) {
                     try { Write-Host ('  ' + $control.Current.ControlType.ProgrammaticName + ' | ' + $control.Current.Name + ' | id=' + $control.Current.AutomationId) } catch {}
                 }
