@@ -11,7 +11,9 @@ Imports System.Windows.Forms
 
 Namespace IndependentDismGui
     ' Opt-in CI geometry/render smoke. These windows use a read-only fixture;
-    ' auto-load is suppressed for servicing dialogs. No action is clicked.
+    ' auto-load is suppressed for servicing dialogs. The directory browser
+    ' loads real read-only fixture rows and checks edit command selection;
+    ' no write action is clicked.
     ' It reports real monitor DPI, not an invented high-DPI result.
     Friend NotInheritable Class IndependentLayoutHealth
         <DllImport("user32.dll", ExactSpelling:=True), DefaultDllImportSearchPaths(DllImportSearchPath.System32)>
@@ -125,8 +127,13 @@ Namespace IndependentDismGui
             Dim finished As Boolean = False
             Dim failure As Exception = Nothing
             AddHandler window.Shown, Sub(sender, e)
-                                         window.BeginInvoke(New Action(Sub()
+                                         window.BeginInvoke(New Action(Async Sub()
                                                                            Try
+                                                                               Dim browser = TryCast(window, WimDirectoryWindow)
+                                                                               If browser IsNot Nothing Then
+                                                                                   Await browser.PrepareEditLayoutAsync()
+                                                                                   writer.WriteLine("WIM-EDIT-UI|selection=PASS|dpi=" & browser.DeviceDpi.ToString(CultureInfo.InvariantCulture))
+                                                                               End If
                                                                                Snapshot(window, name, "default", folder, writer, failures, requiredDpi)
                                                                                Dim area = Screen.FromControl(window).WorkingArea
                                                                                window.Size = New Size(Math.Min(area.Width, Pixels(900, window.DeviceDpi)), Math.Min(area.Height, Pixels(540, window.DeviceDpi)))

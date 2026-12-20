@@ -47,7 +47,7 @@ The WIM 360 directory browser hashes selected regular files using the public wim
 
 ## Persistent directory browser (preview)
 
-The file browser uses one isolated directory worker with one open read-only WIM handle per window. Navigation and refresh request individual folders without repeatedly loading the archive. The worker retains a read lock; close the browser before editing the source. Missing or invalid folders report an error without ending the session. Cancelled or malformed responses terminate the worker; the next navigation starts a new session. Closing during an active operation cancels it and releases the worker before the window closes. Native smoke tests cover navigation, missing paths, worker reuse and lock release. Production-image performance has not yet been benchmarked.
+The file browser uses one isolated directory worker with one open read-only WIM handle per window. Navigation and refresh request individual folders without repeatedly loading the archive. The worker retains a read lock; the browser never edits that source in place. Copy-only edits retain this read lock and publish a separate WIM. Missing or invalid folders report an error without ending the session. Cancelled or malformed responses terminate the worker; the next navigation starts a new session. Closing during an active operation cancels it and releases the worker before the window closes. Native smoke tests cover navigation, missing paths, worker reuse and lock release. Production-image performance has not yet been benchmarked.
 
 ## Split WIM (SWM) inspection
 
@@ -295,6 +295,38 @@ publication. No DISM mount, WIMGAPI Apply/Capture or runtime CLI is used.
 ESD/SWM and nonstandard WIM editing, multiple commands in a single
 transaction, hard links, named streams, short-name targets, directory
 editing and in-place replacement are not enabled in this first candidate.
-No GUI edit action is exposed until the native regression is verified.
-Independent DISM/WIMGAPI readback, realistic large media performance,
-Windows CI, GUI integration and release gates remain outstanding.
+Native regression for exact commit `1d2ca75a5e59c94fee33e61e3a80a5133f78e729`
+was verified on 2026-12-20: [native smoke run 50674490051](https://github.com/sgennadi/DISM-GUI/actions/runs/50674490051)
+passed x86, x64 and ARM64 add, replace, delete, cancellation before publication,
+source SHA-256 preservation, alias and existing-output rejection, and measured
+192-DPI layout on the pre-integration browser. All 15 jobs in the five push
+workflows passed. Strict ACL capture uses a scoped impersonation token and
+does not fall back to an ACL-dropping mode.
+
+### WIM 360 copy-only file editing (GUI candidate; CI pending)
+
+In WIM 360 choose **Browse left** or **Browse right**. In the directory
+browser use **Add file...** (the local filename is added to the open folder),
+**Replace selected...** (the selected image path is retained), or
+**Delete selected...**. Review the source, index, exact image path,
+input and destination in the confirmation (Cancel is the default).
+Choose a new absolute local NTFS `.wim`; existing output and source
+overwrite are refused. Add/replace require the existing administrator imaging
+privileges for strict ACL capture. One operation creates one new WIM with all
+indexes preserved; reopen the result for the next operation. The browser
+continues to show the original, retaining its read-only source lock.
+Unsupported formats, remote UNC source paths, partial listings and
+nonordinary targets are not offered for editing; the native engine still
+enforces exact aliases, special file restrictions and the standalone WIM
+header. Navigation, hashing and other edits are blocked while the task runs.
+Cancel or close requests cancellation and waits for native cleanup; cancellation
+before atomic publication leaves no result, whereas a publication already
+completed is reported as success. The existing native tests now keep a
+live browser worker open during all three operations. The measured layout
+diagnostic loads real fixture rows, checks selection-dependent command
+states and requires the new controls in both default and compact 192-DPI
+screenshots. It does not click confirmation dialogs or perform GUI writes.
+
+Independent DISM/WIMGAPI readback of edited images, realistic large media
+performance, full interactive GUI acceptance, new exact-commit Windows CI
+and production signing/licensing gates remain outstanding.

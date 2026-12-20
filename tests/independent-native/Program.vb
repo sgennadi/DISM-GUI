@@ -153,6 +153,19 @@ Namespace NativeSmoke
         End Sub
 
 
+        ' Match the GUI's actual access pattern: the browser's worker keeps
+        ' the original read-locked while the edit engine publishes a new copy.
+        Private Function EditWhileBrowsing(image As String, imagePath As String, mode As WimLibBridge.FileEditMode, payload As String, destination As String) As String
+            Using browser As New WimDirectorySession(image, 1)
+                Dim before = browser.ListAsync("\", CancellationToken.None).GetAwaiter().GetResult().Entries.Select(Function(item) item.FullPath).ToArray()
+                Dim worker = browser.WorkerId
+                Dim output = WimLibBridge.EditFileToNewWim(image, 1, imagePath, mode, payload, destination, CancellationToken.None)
+                Dim after = browser.ListAsync("\", CancellationToken.None).GetAwaiter().GetResult().Entries.Select(Function(item) item.FullPath).ToArray()
+                Require(Not browser.IsClosed AndAlso browser.WorkerId = worker AndAlso before.SequenceEqual(after), "read-only browser stays on original during " & mode.ToString())
+                Return output
+            End Using
+        End Function
+
         Private Sub TestDirectFileEdit(image As String)
             Dim originalHash = Digest(image)
             Dim work = Path.Combine(Path.GetDirectoryName(image), "direct-edit-smoke-" & Guid.NewGuid().ToString("N"))
@@ -165,7 +178,7 @@ Namespace NativeSmoke
             Const target As String = "\new-file.bin"
             Try
                 File.WriteAllBytes(payload, New Byte() {0, 1, 255, 10, 13})
-                Require(WimLibBridge.EditFileToNewWim(image, 1, target, WimLibBridge.FileEditMode.Add, payload, added, CancellationToken.None) = added, "ISO-WCX direct add through DLL")
+                Require(EditWhileBrowsing(image, target, WimLibBridge.FileEditMode.Add, payload, added) = added, "ISO-WCX direct add through DLL")
                 Dim item = WimLibBridge.ListDirectory(added, 1, "\").Entries.Single(Function(e) e.FullPath = target)
                 Require(WimFileHash.ComputeAsync(added, 1, item, CancellationToken.None).GetAwaiter().GetResult() = Digest(payload), "added file verified")
                 Require(Not WimLibBridge.ListDirectory(added, 2, "\").Entries.Any(Function(e) e.FullPath = target), "other index not modified")
@@ -177,10 +190,10 @@ Namespace NativeSmoke
                 RequireRejected(Sub() WimLibBridge.EditFileToNewWim(image, 1, target, WimLibBridge.FileEditMode.Add, payload, added, CancellationToken.None), "edit refuses existing output")
                 Require(Not File.Exists(rejected) AndAlso Digest(added) = addedHash, "refused edits leave original and output unchanged")
                 File.WriteAllBytes(payload, New Byte() {2, 3, 4, 5, 6, 7})
-                Require(WimLibBridge.EditFileToNewWim(added, 1, target, WimLibBridge.FileEditMode.Replace, payload, replaced, CancellationToken.None) = replaced, "ISO-WCX direct replacement through DLL")
+                Require(EditWhileBrowsing(added, target, WimLibBridge.FileEditMode.Replace, payload, replaced) = replaced, "ISO-WCX direct replacement through DLL")
                 item = WimLibBridge.ListDirectory(replaced, 1, "\").Entries.Single(Function(e) e.FullPath = target)
                 Require(WimFileHash.ComputeAsync(replaced, 1, item, CancellationToken.None).GetAwaiter().GetResult() = Digest(payload), "replacement bytes verified")
-                Require(WimLibBridge.EditFileToNewWim(replaced, 1, target, WimLibBridge.FileEditMode.Delete, Nothing, removed, CancellationToken.None) = removed, "ISO-WCX direct delete through DLL")
+                Require(EditWhileBrowsing(replaced, target, WimLibBridge.FileEditMode.Delete, Nothing, removed) = removed, "ISO-WCX direct delete through DLL")
                 Require(Not WimLibBridge.ListDirectory(removed, 1, "\").Entries.Any(Function(e) e.FullPath = target), "deleted file absent")
                 Using source As New WimReadArchive(image), result As New WimReadArchive(removed)
                     Require(source.ImageCount = result.ImageCount AndAlso source.BootIndex.GetValueOrDefault() = result.BootIndex.GetValueOrDefault(), "all indexes and boot flag preserved")

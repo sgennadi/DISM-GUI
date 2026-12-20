@@ -27,11 +27,16 @@ try {
     & $verifier -ReportDirectory $work -Commit $env:GITHUB_SHA | Out-Null
     $wrongCommit = if ($env:GITHUB_SHA -ceq ('0' * 40)) { '1' * 40 } else { '0' * 40 }
     Assert-Rejected $wrongCommit 'Baseline layout commit or mode mismatch'
+    $logPath = Join-Path $work 'required-192/layout.txt'
+    $originalLog = [IO.File]::ReadAllText($logPath)
+    [IO.File]::WriteAllText($logPath,[regex]::Replace($originalLog,'(?m)^WIM-EDIT-UI\|[^\r\n]*\r?\n?',''))
+    Assert-Rejected $env:GITHUB_SHA 'Missing measured WIM edit UI selection evidence'
+    [IO.File]::WriteAllText($logPath,$originalLog)
     $path = Join-Path $work 'required-192/main-default.png'
     $stream = [IO.FileStream]::new($path,[IO.FileMode]::Append,[IO.FileAccess]::Write,[IO.FileShare]::None)
     try { $stream.WriteByte(42) } finally { $stream.Dispose() }
     Assert-Rejected $env:GITHUB_SHA 'Layout PNG digest mismatch'
-    Write-Host 'PASS: missing 192-DPI evidence, foreign commit and modified image rejected.'
+    Write-Host 'PASS: missing 192-DPI or WIM edit UI evidence, foreign commit and modified image rejected.'
 } finally {
     # Only the new GUID fixture under the disposable runner's temp is removed.
     Remove-Item -LiteralPath $work -Recurse -Force

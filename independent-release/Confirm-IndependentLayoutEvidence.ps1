@@ -45,6 +45,10 @@ $screens = [regex]::Matches($log,'(?m)^LAYOUT-DISPLAYS\|dpi=([0-9,]+)\r?$')
 if ($screens.Count -ne 1 -or '192' -cnotin $screens[0].Groups[1].Value.Split(',')) { throw 'Native monitor inventory does not establish 192 DPI.' }
 $summary = [regex]::Matches($log,'(?m)^LAYOUT-SUMMARY\|[^\r\n]+\r?$')
 if ($summary.Count -ne 1 -or $summary[0].Value.TrimEnd("`r") -cne 'LAYOUT-SUMMARY|PASS|failures=0') { throw 'Native layout summary did not pass.' }
+$editUi = [regex]::Matches($log,'(?m)^WIM-EDIT-UI\|selection=PASS\|dpi=192\r?$')
+if ($editUi.Count -ne 1 -or [regex]::Matches($log,'(?m)^WIM-EDIT-UI\|').Count -ne 1) { throw 'Missing measured WIM edit UI selection evidence.' }
+$editRows = [regex]::Matches($log,'(?m)^LAYOUT\|directory\|(default|compact)\|dpi=192\|client=[1-9][0-9]*x[1-9][0-9]*\|controls=([1-9][0-9]*)\|PASS\r?$')
+if ($editRows.Count -ne 2 -or @($editRows | Where-Object { [int]$_.Groups[2].Value -lt 11 }).Count -ne 0) { throw 'Missing WIM edit controls in measured browser snapshots.' }
 $expected = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 foreach ($window in @('main','wim360','wim-export','tree-compare','directory','mount-manager','driver-inventory','driver-studio')) {
     foreach ($phase in @('default','compact')) { $null = $expected.Add("$window-$phase.png") }
