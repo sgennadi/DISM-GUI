@@ -270,3 +270,31 @@ three formats. The new picker is part of the mandatory 192-DPI gate,
 increasing current acceptance to sixteen screenshots per architecture.
 
 Acceptance for exact implementation commit `8a2c3345a1f1d70c17c0df732324874207ddd8a5` was checked on 2026-12-20: all 15 jobs across five push workflows completed successfully. [Native WIM tests](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143530) passed the exact 192-DPI evidence gate on x86, x64 and ARM64; [build and signed-bundle tests](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143613) passed the exact signed-bundle evidence gate; [actual offline servicing](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143636) passed on x64 and ARM64; [isolated source review](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143575) and [wimlib materials](https://github.com/sgennadi/DISM-GUI/actions/runs/50127143658) passed on all three architectures. This records GitHub job/step results, not a new local rerun or independent artifact inspection. Production signing credentials, external HTTPS feed, release-material legal review and physical 4K acceptance remain separate gates; no Stable publication is authorized by these test results.
+
+
+### Cross-project reuse and direct file edit (candidate; CI pending)
+
+Before implementing a new engine or workflow, check the existing related
+sgennadi repositories for a suitable owned implementation, tests and
+known failure modes. Prefer reusable verified components over duplicated
+code, preserve upstream attribution and check licensing and architecture
+compatibility. Do not assume that a feature in another repository has
+passed all acceptance gates in this application.
+
+This direct-file-edit backend adapts the ISO-WCX BSD-licensed
+[src/wim_edit.cpp](https://github.com/sgennadi/ISO-WCX/blob/main/src/wim_edit.cpp)
+protected-copy / ordinary-entry / native DLL approach, with the lessons
+from [source identity](https://github.com/sgennadi/ISO-WCX/commit/6201b62517a7142dcf3c740889b798e479e37033)
+and [WIM integration](https://github.com/sgennadi/ISO-WCX/blob/main/docs/wim-integration.md).
+The VB.NET candidate uses a read-locked original, private sibling copy,
+free-space preflight, exact long/DOS alias checks, regular-file-only
+add/replace/delete, wimlib native edit and overwrite on the copy only,
+original archive identity/boot-index verification, SHA-256 readback of
+changed data and full native resource verification before non-overwriting
+publication. No DISM mount, WIMGAPI Apply/Capture or runtime CLI is used.
+ESD/SWM and nonstandard WIM editing, multiple commands in a single
+transaction, hard links, named streams, short-name targets, directory
+editing and in-place replacement are not enabled in this first candidate.
+No GUI edit action is exposed until the native regression is verified.
+Independent DISM/WIMGAPI readback, realistic large media performance,
+Windows CI, GUI integration and release gates remain outstanding.
