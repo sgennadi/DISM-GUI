@@ -152,6 +152,61 @@ Namespace NativeSmoke
             End Try
         End Sub
 
+
+        Private Sub TestDirectFileEdit(image As String)
+            Dim originalHash = Digest(image)
+            Dim work = Path.Combine(Path.GetDirectoryName(image), "direct-edit-smoke-" & Guid.NewGuid().ToString("N"))
+            IndependentUpdateAccess.CreatePrivateRoot(work)
+            Dim payload = Path.Combine(work, "input.bin")
+            Dim added = Path.Combine(work, "added.wim")
+            Dim replaced = Path.Combine(work, "replaced.wim")
+            Dim removed = Path.Combine(work, "removed.wim")
+            Dim rejected = Path.Combine(work, "rejected.wim")
+            Const target As String = "\new-file.bin"
+            Try
+                File.WriteAllBytes(payload, New Byte() {0, 1, 255, 10, 13})
+                Require(WimLibBridge.EditFileToNewWim(image, 1, target, WimLibBridge.FileEditMode.Add, payload, added, CancellationToken.None) = added, "ISO-WCX direct add through DLL")
+                Dim item = WimLibBridge.ListDirectory(added, 1, "\").Entries.Single(Function(e) e.FullPath = target)
+                Require(WimFileHash.ComputeAsync(added, 1, item, CancellationToken.None).GetAwaiter().GetResult() = Digest(payload), "added file verified")
+                Require(Not WimLibBridge.ListDirectory(added, 2, "\").Entries.Any(Function(e) e.FullPath = target), "other index not modified")
+                Dim addedHash = Digest(added)
+                RequireRejected(Sub() WimLibBridge.EditFileToNewWim(added, 1, target, WimLibBridge.FileEditMode.Add, payload, rejected, CancellationToken.None), "add refuses existing path")
+                RequireRejected(Sub() WimLibBridge.EditFileToNewWim(added, 1, "\NEW-FILE.BIN", WimLibBridge.FileEditMode.Add, payload, rejected, CancellationToken.None), "add refuses case alias")
+                RequireRejected(Sub() WimLibBridge.EditFileToNewWim(image, 1, target, WimLibBridge.FileEditMode.Delete, Nothing, rejected, CancellationToken.None), "delete refuses missing file")
+                RequireRejected(Sub() WimLibBridge.EditFileToNewWim(image, 1, "\missing\new-file.bin", WimLibBridge.FileEditMode.Add, payload, rejected, CancellationToken.None), "add refuses missing parent")
+                RequireRejected(Sub() WimLibBridge.EditFileToNewWim(image, 1, target, WimLibBridge.FileEditMode.Add, payload, added, CancellationToken.None), "edit refuses existing output")
+                Require(Not File.Exists(rejected) AndAlso Digest(added) = addedHash, "refused edits leave original and output unchanged")
+                File.WriteAllBytes(payload, New Byte() {2, 3, 4, 5, 6, 7})
+                Require(WimLibBridge.EditFileToNewWim(added, 1, target, WimLibBridge.FileEditMode.Replace, payload, replaced, CancellationToken.None) = replaced, "ISO-WCX direct replacement through DLL")
+                item = WimLibBridge.ListDirectory(replaced, 1, "\").Entries.Single(Function(e) e.FullPath = target)
+                Require(WimFileHash.ComputeAsync(replaced, 1, item, CancellationToken.None).GetAwaiter().GetResult() = Digest(payload), "replacement bytes verified")
+                Require(WimLibBridge.EditFileToNewWim(replaced, 1, target, WimLibBridge.FileEditMode.Delete, Nothing, removed, CancellationToken.None) = removed, "ISO-WCX direct delete through DLL")
+                Require(Not WimLibBridge.ListDirectory(removed, 1, "\").Entries.Any(Function(e) e.FullPath = target), "deleted file absent")
+                Using source As New WimReadArchive(image), result As New WimReadArchive(removed)
+                    Require(source.ImageCount = result.ImageCount AndAlso source.BootIndex.GetValueOrDefault() = result.BootIndex.GetValueOrDefault(), "all indexes and boot flag preserved")
+                End Using
+                Dim oldIndex2 = WimLibBridge.ListDirectory(image, 2, "\").Entries.Single(Function(e) e.Name = "data.txt")
+                Dim newIndex2 = WimLibBridge.ListDirectory(removed, 2, "\").Entries.Single(Function(e) e.Name = "data.txt")
+                Require(WimFileHash.ComputeAsync(image, 2, oldIndex2, CancellationToken.None).GetAwaiter().GetResult() = WimFileHash.ComputeAsync(removed, 2, newIndex2, CancellationToken.None).GetAwaiter().GetResult(), "unrelated index bytes preserved")
+                Using cancel As New CancellationTokenSource()
+                    Dim cancelled = False
+                    Try
+                        WimLibBridge.EditFileToNewWim(image, 1, target, WimLibBridge.FileEditMode.Add, payload, rejected, cancel.Token, New CancelBeforeExportVerification(cancel))
+                    Catch ex As OperationCanceledException
+                        cancelled = True
+                    End Try
+                    Require(cancelled AndAlso Not File.Exists(rejected), "cancel after native edit before publication")
+                End Using
+                Require(Digest(image) = originalHash AndAlso Digest(added) = addedHash, "original WIMs remain byte-identical")
+                Require(Directory.GetFileSystemEntries(work).Length = 4, "direct edit staging removed")
+            Finally
+                For Each pathValue In New String() {payload, added, replaced, removed, rejected}
+                    If File.Exists(pathValue) Then File.Delete(pathValue)
+                Next
+                Directory.Delete(work, False)
+            End Try
+        End Sub
+
         Private Sub TestSplit(image As String, swm As String)
             Dim parts As String()
             Using archive As New WimReadArchive(swm)
@@ -340,6 +395,7 @@ Namespace NativeSmoke
             TestMultiExport(image, "WIM")
             TestMultiExport(args(2), "SWM")
             TestMultiExport(args(3), "ESD")
+            TestDirectFileEdit(image)
             IndependentWindowGeometrySmoke.Run()
             IndependentUpdateSmoke.Run()
             IndependentUpdateArchiveSmoke.Run()
