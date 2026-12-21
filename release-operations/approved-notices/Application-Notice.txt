@@ -1,0 +1,25 @@
+DISM GUI Independent 5.0.0 — distribution notice
+Publisher: sgennadi
+Candidate: 040551bd6a4b320bc8b1b7fc82d70a87effd2e75
+
+This distribution contains the independently authored Windows application and its
+launcher. The original upstream DISMGUI application and legacy source-fetching
+pipeline are not part of the independent build. The publisher authorizes this
+official distribution for use; no broader license of the independent source
+code is granted by this notice. Third-party notices and licenses remain
+applicable and are not superseded by this notice.
+
+wimlib 1.14.5 is distributed as an architecture-matched separate native DLL,
+with the original upstream license and documentation files and source archive
+in the licenses directory. Its notices and applicable LGPL/GPL terms govern
+wimlib and the relevant included third-party components. Microsoft .NET
+runtime notices are included from the restored runtime packages.
+
+The independent application and launcher EXEs do not carry a trusted
+Authenticode signature. The update packages and manifest are authenticated by
+the pinned RSA-3072 publisher key. Verification of managed updates is deliberately
+strict. Retain the source archive and license files with any redistribution
+permitted under the relevant licenses. Where applicable, nothing in this notice
+restricts the rights granted under the third-party open-source licenses,
+including modification and debugging of those libraries. A separately managed
+copy of an extracted application is not an authenticated auto-update slot.
