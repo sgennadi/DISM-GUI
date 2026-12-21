@@ -62,9 +62,9 @@ jobs:
           $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'independent-release-nuget'
           "NUGET_PACKAGES=$env:NUGET_PACKAGES" >> $env:GITHUB_ENV
           foreach ($rid in @('win-x86','win-x64','win-arm64')) {
-            dotnet restore candidate/independent/DismGui.Independent.vbproj -r $rid --self-contained true
+            dotnet restore candidate/independent/DismGui.Independent.vbproj -r $rid '-p:SelfContained=true'
             if ($LASTEXITCODE -ne 0) { throw 'Runtime restore failed.' }
-            dotnet restore candidate/independent-launcher/IndependentLauncher.vbproj -r $rid --self-contained true
+            dotnet restore candidate/independent-launcher/IndependentLauncher.vbproj -r $rid '-p:SelfContained=true'
             if ($LASTEXITCODE -ne 0) { throw 'Launcher runtime restore failed.' }
             foreach ($package in @("microsoft.netcore.app.runtime.$rid","microsoft.windowsdesktop.app.runtime.$rid")) {
               $root = Join-Path $env:NUGET_PACKAGES $package
