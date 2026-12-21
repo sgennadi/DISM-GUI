@@ -1,0 +1,21 @@
+Release scope and owner authorization — 2026-12-21
+Version 5.0.0, Independent product only, exact candidate 040551bd6a4b320bc8b1b7fc82d70a87effd2e75.
+
+The repository owner confirmed release of the independent stable application with
+automatic updates, official wimlib DLL, its required licenses and source, and
+without trusted Authenticode. The owner also explicitly confirmed registering
+the manual release workflow in main without modifying legacy 4.3.27.
+
+Required build controls:
+- build only independently authored source and launcher, excluding legacy code;
+- use exact verified upstream wimlib 1.14.5 DLL per architecture and corresponding
+  upstream source archive, original copying/readme notices and provenance;
+- include licenses and third-party notices from the Microsoft runtime packages;
+- verify signed archive and launcher bundle against the pinned publisher;
+- sign the manifest only; disclose unsigned Windows EXEs;
+- do not publish a repository-wide source archive as independently licensed;
+- inspect installation and live-feed results before final stable publication.
+
+This is an owner authorization and scoped release checklist, not an external
+legal opinion or independent comprehensive license audit. Physical 4K acceptance
+has not been performed. Existing legacy release v4.3.27 remains unchanged.
