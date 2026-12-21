@@ -118,6 +118,12 @@ public static class EditSmokeWin32 {
         uint dialogOwner;
         if (GetWindowThreadProcessId(dialog,out dialogOwner)==0 || dialogOwner!=processId || !IsWindowVisible(dialog))
             return matches.ToArray();
+        // OK-only completion is a native message box whose single OK button
+        // is ID 2 on the real x86/x64 runners. The confirmation's OK remains
+        // ID 1; require exact caption and exact owned dialog in either case.
+        int commandId=(String.Equals(caption,"Cancel",StringComparison.OrdinalIgnoreCase) ||
+                       (String.Equals(caption,"OK",StringComparison.OrdinalIgnoreCase) &&
+                        String.Equals(Caption(dialog),"WIM edit complete",StringComparison.Ordinal))) ? 2 : 1;
         EnumChildWindows(dialog,delegate(IntPtr hwnd,IntPtr ignored) {
             uint owner;
             if (GetWindowThreadProcessId(hwnd,out owner)==0 || owner!=processId || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd))
@@ -139,7 +145,7 @@ public static class EditSmokeWin32 {
                     int id=GetDlgCtrlID(current);
                     if (id==0x47C || id==0x480) { matches.Add(hwnd); break; }
                 }
-            } else if (!filename && GetDlgCtrlID(hwnd)==(String.Equals(caption,"Cancel",StringComparison.OrdinalIgnoreCase) ? 2 : 1) && String.Equals(kind,"Button",StringComparison.OrdinalIgnoreCase) &&
+            } else if (!filename && GetDlgCtrlID(hwnd)==commandId && String.Equals(kind,"Button",StringComparison.OrdinalIgnoreCase) &&
                        String.Equals(Caption(hwnd).Replace("&",""),caption,StringComparison.OrdinalIgnoreCase)) {
                 matches.Add(hwnd);
             }
@@ -197,19 +203,72 @@ public static class EditSmokeWin32 {
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool BringWindowToTop(IntPtr hwnd);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool ClientToScreen(IntPtr hwnd,ref POINT point);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern IntPtr WindowFromPoint(POINT point);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool SetCursorPos(int x,int y);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool GetCursorPos(out POINT point);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern bool GetGUIThreadInfo(uint thread,ref GUIINFO info);
     [DllImport("user32.dll",SetLastError=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     static extern uint SendInput(uint count,INPUT[] events,int size);
-    public static bool OwnsKeyboardFocus(IntPtr dialog,IntPtr edit,uint processId) {
+    static bool IsOwnedVisibleEdit(IntPtr dialog,IntPtr edit,uint processId) {
         uint owner,editOwner;
-        uint thread=GetWindowThreadProcessId(dialog,out owner);
-        if (thread==0 || owner!=processId || GetWindowThreadProcessId(edit,out editOwner)!=thread ||
-            editOwner!=processId || GetAncestor(edit,2)!=dialog || GetForegroundWindow()!=dialog ||
-            !IsWindowVisible(edit) || !IsWindowEnabled(edit) || !String.Equals(ClassName(edit),"Edit",StringComparison.OrdinalIgnoreCase))
-            return false;
+        return GetWindowThreadProcessId(dialog,out owner)!=0 && owner==processId &&
+            GetWindowThreadProcessId(edit,out editOwner)!=0 && editOwner==processId &&
+            GetAncestor(edit,2)==dialog && IsWindowVisible(dialog) && IsWindowEnabled(dialog) &&
+            IsWindowVisible(edit) && IsWindowEnabled(edit) &&
+            String.Equals(ClassName(edit),"Edit",StringComparison.OrdinalIgnoreCase);
+    }
+    static GUIINFO NewGuiInfo() {
         GUIINFO info=new GUIINFO();
         info.Size=(uint)Marshal.SizeOf(typeof(GUIINFO));
-        return GetGUIThreadInfo(thread,ref info) && info.Focus==edit && info.Active==dialog;
+        return info;
+    }
+    public static bool OwnsKeyboardFocus(IntPtr dialog,IntPtr edit,uint processId) {
+        if (!IsOwnedVisibleEdit(dialog,edit,processId) || GetForegroundWindow()!=dialog) return false;
+        // GetGUIThreadInfo(0) queries the actual foreground input queue; a
+        // shell common-dialog child can be hosted on a different GUI thread.
+        GUIINFO info=NewGuiInfo();
+        return GetGUIThreadInfo(0,ref info) && info.Focus==edit && GetForegroundWindow()==dialog;
+    }
+    public static string DescribeKeyboardFocus(IntPtr dialog,IntPtr edit,uint processId) {
+        uint dialogOwner,editOwner,foregroundOwner;
+        uint dialogThread=GetWindowThreadProcessId(dialog,out dialogOwner);
+        uint editThread=GetWindowThreadProcessId(edit,out editOwner);
+        IntPtr foreground=GetForegroundWindow();
+        GetWindowThreadProcessId(foreground,out foregroundOwner);
+        GUIINFO info=NewGuiInfo();
+        bool got=GetGUIThreadInfo(0,ref info);
+        return "dialog="+dialog+" dialogPid="+dialogOwner+" dialogThread="+dialogThread+
+               " edit="+edit+" editPid="+editOwner+" editThread="+editThread+
+               " expectedPid="+processId+" foreground="+foreground+" foregroundPid="+foregroundOwner+
+               " foregroundInfo="+got+" focus="+info.Focus+" active="+info.Active+
+               " strictlyOwned="+IsOwnedVisibleEdit(dialog,edit,processId);
+    }
+    // Use a real desktop click only if the exact owned, enabled Edit is
+    // directly under the pointer. No click through another window, and no
+    // global keyboard input until the strict foreground/focus check passes.
+    public static bool TryFocusOwnedEditWithMouse(IntPtr dialog,IntPtr edit,uint processId) {
+        if (!IsOwnedVisibleEdit(dialog,edit,processId)) return false;
+        BringWindowToTop(dialog);
+        SetForegroundWindow(dialog);
+        RECT rect;
+        if (!GetClientRect(edit,out rect) || rect.Right<=rect.Left || rect.Bottom<=rect.Top) return false;
+        POINT point=new POINT();
+        point.X=rect.Left+(rect.Right-rect.Left)/2; point.Y=rect.Top+(rect.Bottom-rect.Top)/2;
+        if (!ClientToScreen(edit,ref point) || WindowFromPoint(point)!=edit || !SetCursorPos(point.X,point.Y)) return false;
+        POINT actual;
+        if (!GetCursorPos(out actual) || actual.X!=point.X || actual.Y!=point.Y ||
+            WindowFromPoint(actual)!=edit || !IsOwnedVisibleEdit(dialog,edit,processId)) return false;
+        INPUT[] batch=new INPUT[2];
+        batch[0].Type=0; batch[0].Data.Mouse.Flags=2;
+        batch[1].Type=0; batch[1].Data.Mouse.Flags=4;
+        return SendInput((uint)batch.Length,batch,Marshal.SizeOf(typeof(INPUT)))==(uint)batch.Length;
     }
     static INPUT Key(ushort vk,ushort scan,uint flags) {
         INPUT input=new INPUT();
@@ -453,15 +512,18 @@ function Type-SaveName([IntPtr]$Dialog,[IntPtr]$Edit,[string]$Path) {
     if ([EditSmokeWin32]::GetAncestor($Edit,2) -ne $Dialog) { throw 'Save edit is outside the exact file dialog.' }
     $null = [EditSmokeWin32]::SetForegroundWindow($Dialog)
     if (-not [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id)) {
-        # Focus the exact native Edit with the same scoped click used for the
-        # directory grid; do not send unrestricted keys to a desktop window.
-        $rect = New-Object EditSmokeWin32+RECT
-        if (-not [EditSmokeWin32]::GetClientRect($Edit,[ref]$rect) -or $rect.Right -le 0 -or $rect.Bottom -le 0 -or $rect.Right -gt 32767 -or $rect.Bottom -gt 32767) { throw 'Save filename control has invalid client bounds.' }
-        $xy=[IntPtr](([int]($rect.Right/2)) -bor (([int]($rect.Bottom/2)) -shl 16))
-        Post-Owned $Edit 0x201 ([IntPtr]1) $xy
-        Post-Owned $Edit 0x202 ([IntPtr]::Zero) $xy
+        Write-Host ('Save focus before activation: ' + [EditSmokeWin32]::DescribeKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id))
+        try { $editAutomation = [Windows.Automation.AutomationElement]::FromHandle($Edit); $editAutomation.SetFocus() } catch { Write-Host ('UIA native edit focus unavailable: ' + $_.Exception.Message) }
+        if (-not [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id)) {
+            $clicked = [EditSmokeWin32]::TryFocusOwnedEditWithMouse($Dialog,$Edit,[uint32]$proc.Id)
+            Write-Host "Exact owned Save Edit pointer click sent: $clicked"
+        }
     }
-    $null = Wait-Value { [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id) } 'exact Save filename keyboard focus' 5
+    try {
+        $null = Wait-Value { [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id) } 'exact Save filename keyboard focus' 15
+    } catch {
+        throw ('Save filename focus failure: ' + [EditSmokeWin32]::DescribeKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id) + ' | ' + $_.Exception.Message)
+    }
     [EditSmokeWin32]::TypeIntoFocusedEdit($Dialog,$Edit,[uint32]$proc.Id,$Path)
     $null = Wait-Value { (Read-NativeEditValue $Edit) -ceq $Path } 'actual typed Save filename' 5
     Write-Host 'Save filename typed with exact owned keyboard focus and verified native text.'
