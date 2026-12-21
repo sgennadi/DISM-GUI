@@ -139,7 +139,7 @@ public static class EditSmokeWin32 {
                     int id=GetDlgCtrlID(current);
                     if (id==0x47C || id==0x480) { matches.Add(hwnd); break; }
                 }
-            } else if (!filename && GetDlgCtrlID(hwnd)==1 && String.Equals(kind,"Button",StringComparison.OrdinalIgnoreCase) &&
+            } else if (!filename && GetDlgCtrlID(hwnd)==(String.Equals(caption,"Cancel",StringComparison.OrdinalIgnoreCase) ? 2 : 1) && String.Equals(kind,"Button",StringComparison.OrdinalIgnoreCase) &&
                        String.Equals(Caption(hwnd).Replace("&",""),caption,StringComparison.OrdinalIgnoreCase)) {
                 matches.Add(hwnd);
             }
@@ -173,6 +173,69 @@ public static class EditSmokeWin32 {
     public struct POINT { public int X; public int Y; }
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern bool ScreenToClient(IntPtr hwnd,ref POINT point);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RECT { public int Left,Top,Right,Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUIINFO {
+        public uint Size,Flags;
+        public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret;
+        public RECT CaretRect;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct MOUSEINPUT { public int X,Y; public uint Data,Flags,Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Sequential)]
+    struct KEYBDINPUT { public ushort Vk,Scan; public uint Flags,Time; public UIntPtr Extra; }
+    [StructLayout(LayoutKind.Explicit)]
+    struct INPUTUNION {
+        [FieldOffset(0)] public MOUSEINPUT Mouse;
+        [FieldOffset(0)] public KEYBDINPUT Keyboard;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    struct INPUT { public uint Type; public INPUTUNION Data; }
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern bool GetClientRect(IntPtr hwnd,out RECT rect);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern bool GetGUIThreadInfo(uint thread,ref GUIINFO info);
+    [DllImport("user32.dll",SetLastError=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    static extern uint SendInput(uint count,INPUT[] events,int size);
+    public static bool OwnsKeyboardFocus(IntPtr dialog,IntPtr edit,uint processId) {
+        uint owner,editOwner;
+        uint thread=GetWindowThreadProcessId(dialog,out owner);
+        if (thread==0 || owner!=processId || GetWindowThreadProcessId(edit,out editOwner)!=thread ||
+            editOwner!=processId || GetAncestor(edit,2)!=dialog || GetForegroundWindow()!=dialog ||
+            !IsWindowVisible(edit) || !IsWindowEnabled(edit) || !String.Equals(ClassName(edit),"Edit",StringComparison.OrdinalIgnoreCase))
+            return false;
+        GUIINFO info=new GUIINFO();
+        info.Size=(uint)Marshal.SizeOf(typeof(GUIINFO));
+        return GetGUIThreadInfo(thread,ref info) && info.Focus==edit && info.Active==dialog;
+    }
+    static INPUT Key(ushort vk,ushort scan,uint flags) {
+        INPUT input=new INPUT();
+        input.Type=1;
+        input.Data.Keyboard.Vk=vk;
+        input.Data.Keyboard.Scan=scan;
+        input.Data.Keyboard.Flags=flags;
+        return input;
+    }
+    // Modern Save dialogs can accept WM_SETTEXT into the visible native
+    // Edit but keep their previous internal filename. Drive the owned
+    // field through actual keyboard input instead. Never inject into an
+    // unverified foreground/focus: this runs only on disposable CI desktops.
+    public static void TypeIntoFocusedEdit(IntPtr dialog,IntPtr edit,uint processId,string text) {
+        if (!OwnsKeyboardFocus(dialog,edit,processId)) throw new InvalidOperationException("Refusing keyboard input without exact owned Save dialog focus.");
+        List<INPUT> events=new List<INPUT>();
+        events.Add(Key(0x11,0,0)); events.Add(Key(0x41,0,0));
+        events.Add(Key(0x41,0,2)); events.Add(Key(0x11,0,2));
+        foreach (char c in text) {
+            events.Add(Key(0,c,4)); events.Add(Key(0,c,6));
+        }
+        INPUT[] batch=events.ToArray();
+        if (!OwnsKeyboardFocus(dialog,edit,processId)) throw new InvalidOperationException("Save filename focus changed before input.");
+        uint sent=SendInput((uint)batch.Length,batch,Marshal.SizeOf(typeof(INPUT)));
+        if (sent!=(uint)batch.Length) throw new Win32Exception(Marshal.GetLastWin32Error(),"Could not send the complete Save filename keyboard input.");
+    }
 
     [StructLayout(LayoutKind.Sequential)]
     struct LUID { public uint Low; public int High; }
@@ -384,6 +447,44 @@ function Find-DialogNativeControl([IntPtr]$Dialog,[bool]$FileName,[string]$Comma
         return $controls[0]
     }
 }
+function Type-SaveName([IntPtr]$Dialog,[IntPtr]$Edit,[string]$Path) {
+    Assert-Owned $Dialog
+    Assert-Owned $Edit
+    if ([EditSmokeWin32]::GetAncestor($Edit,2) -ne $Dialog) { throw 'Save edit is outside the exact file dialog.' }
+    $null = [EditSmokeWin32]::SetForegroundWindow($Dialog)
+    if (-not [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id)) {
+        # Focus the exact native Edit with the same scoped click used for the
+        # directory grid; do not send unrestricted keys to a desktop window.
+        $rect = New-Object EditSmokeWin32+RECT
+        if (-not [EditSmokeWin32]::GetClientRect($Edit,[ref]$rect) -or $rect.Right -le 0 -or $rect.Bottom -le 0 -or $rect.Right -gt 32767 -or $rect.Bottom -gt 32767) { throw 'Save filename control has invalid client bounds.' }
+        $xy=[IntPtr](([int]($rect.Right/2)) -bor (([int]($rect.Bottom/2)) -shl 16))
+        Post-Owned $Edit 0x201 ([IntPtr]1) $xy
+        Post-Owned $Edit 0x202 ([IntPtr]::Zero) $xy
+    }
+    $null = Wait-Value { [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id) } 'exact Save filename keyboard focus' 5
+    [EditSmokeWin32]::TypeIntoFocusedEdit($Dialog,$Edit,[uint32]$proc.Id,$Path)
+    $null = Wait-Value { (Read-NativeEditValue $Edit) -ceq $Path } 'actual typed Save filename' 5
+    Write-Host 'Save filename typed with exact owned keyboard focus and verified native text.'
+}
+function Click-DialogCommand($Dialog,[string]$Command) {
+    if ($Command -notin @('Open','Save','OK','Cancel')) { throw 'Unexpected dialog command.' }
+    $hwnd=[IntPtr]$Dialog.Current.NativeWindowHandle
+    Assert-Owned $hwnd
+    $buttonControl = Wait-Value {
+        $uia = Find-Named $Dialog $Command ([Windows.Automation.ControlType]::Button)
+        if ($null -ne $uia) { return $uia }
+        Find-DialogNativeControl $hwnd $false $Command
+    } "command '$Command' in $($Dialog.Current.Name)"
+    if ($buttonControl -is [IntPtr]) {
+        Assert-Owned $buttonControl
+        if (-not [EditSmokeWin32]::IsWindowEnabled($buttonControl) -or [EditSmokeWin32]::GetAncestor($buttonControl,2) -ne $hwnd) { throw 'Refusing disabled or foreign native dialog button.' }
+        $null = [EditSmokeWin32]::SetForegroundWindow($hwnd)
+        Post-Owned $buttonControl 0xF5 ([IntPtr]::Zero) ([IntPtr]::Zero)
+        Write-Host "Clicked native dialog button: $Command"
+    } else {
+        Click $buttonControl
+    }
+}
 function Choose-File([string]$Title,[string]$Path,[string]$Command,[string]$ExpectedSaveName='') {
     $dialog = Window $Title
     $hwnd = [IntPtr]$dialog.Current.NativeWindowHandle
@@ -393,26 +494,16 @@ function Choose-File([string]$Title,[string]$Path,[string]$Command,[string]$Expe
         if ($null -ne $uia) { return $uia }
         Find-DialogNativeControl $hwnd $true '' $ExpectedSaveName
     } "file-name field in $Title"
-    if ($field -is [IntPtr]) {
+    if ($Command -eq 'Save') {
+        $target = if ($field -is [IntPtr]) { $field } else { [IntPtr]$field.Current.NativeWindowHandle }
+        Type-SaveName $hwnd $target $Path
+    } elseif ($field -is [IntPtr]) {
         Set-NativeEditValue $field $Path
         Write-Host "Native common-dialog filename control verified: $Title"
     } else {
         Set-EditValue $field $Path
     }
-    $buttonControl = Wait-Value {
-        $uia = Find-Named $dialog $Command ([Windows.Automation.ControlType]::Button)
-        if ($null -ne $uia) { return $uia }
-        Find-DialogNativeControl $hwnd $false $Command
-    } "command '$Command' in $Title"
-    if ($buttonControl -is [IntPtr]) {
-        Assert-Owned $buttonControl
-        if (-not [EditSmokeWin32]::IsWindowEnabled($buttonControl)) { throw 'Refusing disabled native common-dialog button.' }
-        $null = [EditSmokeWin32]::SetForegroundWindow($hwnd)
-        Post-Owned $buttonControl 0xF5 ([IntPtr]::Zero) ([IntPtr]::Zero)
-        Write-Host "Clicked native common-dialog button: $Command"
-    } else {
-        Click $buttonControl
-    }
+    Click-DialogCommand $dialog $Command
 }
 function Close-Window([string]$Title) {
     $window = Window $Title
@@ -495,12 +586,12 @@ function Start-Edit($Browser,[string]$Mode,[string]$PayloadPath,[string]$Output,
     return $confirm
 }
 function Complete-Edit($Confirmation,[string]$Output) {
-    Click (Button $Confirmation 'OK')
+    Click-DialogCommand $Confirmation 'OK'
     $finished = Window 'WIM edit complete'
     if (-not (Test-Path -LiteralPath $Output -PathType Leaf)) { throw 'GUI reported completion without a new WIM.' }
     $message = @($finished.FindAll($desc,$all) | ForEach-Object { $_.Current.Name }) -join [Environment]::NewLine
     if (-not $message.Contains($Output)) { throw 'GUI completion did not name the new WIM.' }
-    Click (Button $finished 'OK')
+    Click-DialogCommand $finished 'OK'
     $null = Wait-Value { $null -eq (Find-Window 'WIM edit complete') } 'completion dialog closed'
 }
 function Tree-Map([string]$Directory) {
@@ -561,7 +652,7 @@ try {
     $proc = Start-Process -FilePath $gui -WorkingDirectory (Split-Path -Parent $gui) -PassThru
     $browser = Open-Browser $fixture
     $confirmation = Start-Edit $browser add $payload $cancelled $fixture '\ui-edit.bin'
-    Click (Button $confirmation 'Cancel')
+    Click-DialogCommand $confirmation 'Cancel'
     $null = Button $browser 'Add file...'
     if (Test-Path -LiteralPath $cancelled) { throw 'Confirmation Cancel created an output.' }
     $state.completed += 'confirmation-cancel'
@@ -603,7 +694,7 @@ try {
     $cancelHwnd = [IntPtr]$cancelControl.Current.NativeWindowHandle
     Assert-Owned $cancelHwnd
     $confirmation = Start-Edit $browser add $large $cancelled $fixture '\cancel-payload.bin'
-    Click (Button $confirmation 'OK')
+    Click-DialogCommand $confirmation 'OK'
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     while (-not [EditSmokeWin32]::IsWindowEnabled($cancelHwnd) -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 20 }
     if (-not [EditSmokeWin32]::IsWindowEnabled($cancelHwnd)) { throw 'Cancel edit was not observed during actual operation.' }
@@ -638,7 +729,7 @@ try {
                 Assert-Owned $hwnd
                 $top = [Windows.Automation.AutomationElement]::FromHandle($hwnd)
                 Write-Host ('Edit smoke window: ' + $top.Current.Name + ' | HWND=' + $hwnd)
-                if ($top.Current.Name -in @('Select file to add','Select replacement file','Save edited copy as a new WIM')) {
+                if ($top.Current.Name -in @('Select file to add','Select replacement file','Save edited copy as a new WIM','WIM edit complete') -or $top.Current.Name -like 'Confirm WIM file *') {
                     foreach ($native in [EditSmokeWin32]::DescribeDialogChildren($hwnd,[uint32]$proc.Id)) {
                         Write-Host ('  Native child: ' + $native)
                     }
