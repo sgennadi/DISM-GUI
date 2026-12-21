@@ -56,7 +56,7 @@ using System.IO;
 using System.Text;
 using System.Runtime.InteropServices;
 public static class EditSmokeWin32 {
-    [DllImport("user32.dll",SetLastError=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("user32.dll",SetLastError=true,CharSet=CharSet.Unicode),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern bool PostMessage(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
     [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
@@ -269,6 +269,21 @@ public static class EditSmokeWin32 {
         batch[0].Type=0; batch[0].Data.Mouse.Flags=2;
         batch[1].Type=0; batch[1].Data.Mouse.Flags=4;
         return SendInput((uint)batch.Length,batch,Marshal.SizeOf(typeof(INPUT)))==(uint)batch.Length;
+    }
+    // Hosted ARM64 may keep another process foreground even after normal
+    // activation. In that case send only ordinary Edit input messages to
+    // this exact verified child HWND, never global keyboard input. Unlike
+    // WM_SETTEXT, WM_CHAR uses the normal text-editing path and notifications.
+    public static void TypeIntoOwnedEditByMessages(IntPtr dialog,IntPtr edit,uint processId,string text) {
+        if (!IsOwnedVisibleEdit(dialog,edit,processId)) throw new InvalidOperationException("Refusing non-owned Save filename edit messages.");
+        IntPtr result;
+        if (SendMessageTimeout(edit,0xB1,IntPtr.Zero,new IntPtr(-1),2,2000,out result)==IntPtr.Zero)
+            throw new Win32Exception(Marshal.GetLastWin32Error(),"Could not select existing Save filename.");
+        foreach (char c in text) {
+            if (!IsOwnedVisibleEdit(dialog,edit,processId)) throw new InvalidOperationException("Owned Save filename edit changed during input.");
+            if (!PostMessage(edit,0x102,new IntPtr((int)c),new IntPtr(1)))
+                throw new Win32Exception(Marshal.GetLastWin32Error(),"Could not post Save filename character.");
+        }
     }
     static INPUT Key(ushort vk,ushort scan,uint flags) {
         INPUT input=new INPUT();
@@ -519,14 +534,24 @@ function Type-SaveName([IntPtr]$Dialog,[IntPtr]$Edit,[string]$Path) {
             Write-Host "Exact owned Save Edit pointer click sent: $clicked"
         }
     }
+    $keyboardFocus = $false
     try {
-        $null = Wait-Value { [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id) } 'exact Save filename keyboard focus' 15
+        $null = Wait-Value { [EditSmokeWin32]::OwnsKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id) } 'exact Save filename keyboard focus' 5
+        $keyboardFocus = $true
     } catch {
-        throw ('Save filename focus failure: ' + [EditSmokeWin32]::DescribeKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id) + ' | ' + $_.Exception.Message)
+        Write-Host ('Global input not allowed: ' + [EditSmokeWin32]::DescribeKeyboardFocus($Dialog,$Edit,[uint32]$proc.Id))
     }
-    [EditSmokeWin32]::TypeIntoFocusedEdit($Dialog,$Edit,[uint32]$proc.Id,$Path)
-    $null = Wait-Value { (Read-NativeEditValue $Edit) -ceq $Path } 'actual typed Save filename' 5
-    Write-Host 'Save filename typed with exact owned keyboard focus and verified native text.'
+    if ($keyboardFocus) {
+        [EditSmokeWin32]::TypeIntoFocusedEdit($Dialog,$Edit,[uint32]$proc.Id,$Path)
+    } else {
+        [EditSmokeWin32]::TypeIntoOwnedEditByMessages($Dialog,$Edit,[uint32]$proc.Id,$Path)
+    }
+    $null = Wait-Value { (Read-NativeEditValue $Edit) -ceq $Path } 'actual typed Save filename' 10
+    if ($keyboardFocus) {
+        Write-Host 'Save filename typed with exact owned keyboard focus and verified native text.'
+    } else {
+        Write-Host 'Save filename typed by exact owned native Edit character messages and verified native text; no global input.'
+    }
 }
 function Click-DialogCommand($Dialog,[string]$Command) {
     if ($Command -notin @('Open','Save','OK','Cancel')) { throw 'Unexpected dialog command.' }

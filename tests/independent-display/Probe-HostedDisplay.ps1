@@ -9,6 +9,18 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hoste
 $report = [IO.Path]::GetFullPath($ReportDirectory)
 $null = New-Item -ItemType Directory -Path $report
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class DisplayProbeWindow {
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll"),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+    [DllImport("user32.dll",SetLastError=true),DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr wparam,IntPtr lparam);
+}
+'@
 $session = [Diagnostics.Process]::GetCurrentProcess().SessionId
 $root = [Windows.Automation.AutomationElement]::RootElement
 $all = [Windows.Automation.Condition]::TrueCondition
@@ -83,12 +95,40 @@ function Read-Options([Windows.Automation.AutomationElement]$window,[string]$kin
     }
     return [pscustomobject]@{kind=$kind; items=$items; selected=$picked}
 }
+function Close-ProbeSettings([Windows.Automation.AutomationElement]$Window) {
+    # The probe itself opened this exact Settings frame in a disposable
+    # hosted session. Close the frame normally after selecting scale, never
+    # terminate the application or touch any other window/process.
+    if ($null -eq $Window) { return $false }
+    $id = $Window.Current.ProcessId
+    $process = Get-Process -Id $id -ErrorAction Stop
+    if ($process.SessionId -ne $session -or ($process.ProcessName -ne 'SystemSettings' -and
+        -not ($process.ProcessName -eq 'ApplicationFrameHost' -and $Window.Current.Name -eq 'Settings'))) {
+        throw 'Refusing to close a non-Settings or foreign-session window.'
+    }
+    $hwnd = [IntPtr]$Window.Current.NativeWindowHandle
+    [uint32]$actual = 0
+    if ($hwnd -eq [IntPtr]::Zero -or [DisplayProbeWindow]::GetWindowThreadProcessId($hwnd,[ref]$actual) -eq 0 -or $actual -ne $id) { throw 'Settings frame native ownership not established.' }
+    $pattern = $null
+    if ($Window.TryGetCurrentPattern([Windows.Automation.WindowPattern]::Pattern,[ref]$pattern)) {
+        try { $pattern.Close() } catch { Write-Host ('Settings WindowPattern.Close unavailable: ' + $_.Exception.Message) }
+    }
+    for ($i=0; $i -lt 8 -and [DisplayProbeWindow]::IsWindowVisible($hwnd); $i++) { Start-Sleep -Milliseconds 100 }
+    if ([DisplayProbeWindow]::IsWindowVisible($hwnd)) {
+        $actual = 0
+        if ([DisplayProbeWindow]::GetWindowThreadProcessId($hwnd,[ref]$actual) -eq 0 -or $actual -ne $id) { throw 'Settings frame ownership changed before close.' }
+        if (-not [DisplayProbeWindow]::PostMessage($hwnd,0x10,[IntPtr]::Zero,[IntPtr]::Zero)) { throw 'Cannot close the exact Settings frame.' }
+        for ($i=0; $i -lt 50 -and [DisplayProbeWindow]::IsWindowVisible($hwnd); $i++) { Start-Sleep -Milliseconds 100 }
+    }
+    return (-not [DisplayProbeWindow]::IsWindowVisible($hwnd))
+}
+$window = $null
 $state = [ordered]@{
     commit=$env:GITHUB_SHA; session=$session; interactive=[Environment]::UserInteractive; attempt200=[bool]$Attempt200
     screens=@([Windows.Forms.Screen]::AllScreens | ForEach-Object {
         @{primary=$_.Primary; width=$_.Bounds.Width; height=$_.Bounds.Height; workingWidth=$_.WorkingArea.Width; workingHeight=$_.WorkingArea.Height}
     })
-    settingsWindow=$false; controls=@(); options=@(); requestedDpi=0; result='NOT_AVAILABLE'; error=$null
+    settingsWindow=$false; settingsClosed=$false; settingsCloseError=$null; controls=@(); options=@(); requestedDpi=0; result='NOT_AVAILABLE'; error=$null
 }
 try {
     Start-Process 'ms-settings:display'
@@ -165,6 +205,10 @@ try {
         else { 'SETTINGS_DISCOVERED' }
 } catch { $state.error = $_.Exception.Message }
 finally {
+    if ($state.settingsWindow -and $null -ne $window) {
+        try { $state.settingsClosed = Close-ProbeSettings $window } catch { $state.settingsCloseError = $_.Exception.Message }
+        Write-Host ('Display Settings frame closed: ' + $state.settingsClosed + '; error=' + $state.settingsCloseError)
+    }
     $state | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $report 'display-discovery.json') -Encoding UTF8
     Write-Host ('Display Settings probe: ' + $state.result + '; session=' + $state.session + '; error=' + $state.error)
 }
