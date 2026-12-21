@@ -113,7 +113,7 @@ public static class EditSmokeWin32 {
     // enabled native child in that *exact* owned dialog. Standard Explorer
     // common-dialog IDs from dlgs.h/winuser.h: cmb13=0x47C, edt1=0x480, IDOK=1.
     // See Microsoft Learn, "Open and Save As Dialog Boxes".
-    public static IntPtr[] FindFileDialogControls(IntPtr dialog,uint processId,bool filename,string caption) {
+    public static IntPtr[] FindFileDialogControls(IntPtr dialog,uint processId,bool filename,string caption,bool saveNameHost) {
         List<IntPtr> matches=new List<IntPtr>();
         uint dialogOwner;
         if (GetWindowThreadProcessId(dialog,out dialogOwner)==0 || dialogOwner!=processId || !IsWindowVisible(dialog))
@@ -124,6 +124,15 @@ public static class EditSmokeWin32 {
                 return true;
             string kind=ClassName(hwnd);
             if (filename && String.Equals(kind,"Edit",StringComparison.OrdinalIgnoreCase)) {
+                // The modern Save dialog instead exposes FileNameControlHost
+                // and a native Edit (1001) inside a ComboBox. Its ID is also
+                // used by an unrelated address toolbar; the class hierarchy
+                // and the driver's verified expected prefilled text matter.
+                if (saveNameHost && GetDlgCtrlID(hwnd)==1001 &&
+                    String.Equals(ClassName(GetAncestor(hwnd,1)),"ComboBox",StringComparison.OrdinalIgnoreCase)) {
+                    matches.Add(hwnd);
+                    return true;
+                }
                 // The actual Edit can be nested in multiple combo/host HWNDs
                 // with cmb13; walk parents only within the chosen dialog.
                 for (IntPtr current=hwnd; current!=IntPtr.Zero && current!=dialog; current=GetAncestor(current,1)) {
@@ -344,9 +353,30 @@ function File-NameEdit($Dialog) {
         if ($matches.Count -eq 1) { return $matches[0] }
     }
 }
-function Find-DialogNativeControl([IntPtr]$Dialog,[bool]$FileName,[string]$Command) {
+function Read-NativeEditValue([IntPtr]$Handle) {
+    Assert-Owned $Handle
+    if (-not [EditSmokeWin32]::IsWindowEnabled($Handle)) { throw 'Refusing disabled native edit field.' }
+    $capacity = 4096
+    $buffer = [Runtime.InteropServices.Marshal]::AllocHGlobal($capacity * 2)
+    try {
+        $result = [IntPtr]::Zero
+        if ([EditSmokeWin32]::SendMessageTimeout($Handle,0xD,[IntPtr]$capacity,$buffer,2,2000,[ref]$result) -eq [IntPtr]::Zero -or $result.ToInt64() -ge ($capacity-1)) { throw 'Could not read untruncated native edit text.' }
+        return [Runtime.InteropServices.Marshal]::PtrToStringUni($buffer)
+    } finally { [Runtime.InteropServices.Marshal]::FreeHGlobal($buffer) }
+}
+function Find-DialogNativeControl([IntPtr]$Dialog,[bool]$FileName,[string]$Command,[string]$ExpectedSaveName='') {
     Assert-Owned $Dialog
-    $controls = @([EditSmokeWin32]::FindFileDialogControls($Dialog,[uint32]$proc.Id,$FileName,$Command))
+    $controls = @([EditSmokeWin32]::FindFileDialogControls($Dialog,[uint32]$proc.Id,$FileName,$Command,($FileName -and -not [string]::IsNullOrEmpty($ExpectedSaveName))))
+    if ($FileName -and $ExpectedSaveName) {
+        # The new Save dialog was observed on every architecture with native
+        # Edit/1001 and the actual fixture-edited prefill. Require the prefill
+        # from the real source before writing; the address/search field can
+        # never accidentally receive the output path.
+        $controls = @($controls | Where-Object {
+            $value = Read-NativeEditValue $_
+            $value -ceq $ExpectedSaveName -or $value -ceq ($ExpectedSaveName + '.wim')
+        })
+    }
     if ($controls.Count -gt 1) { throw "Ambiguous native dialog controls (filename=$FileName, command=$Command): $($controls.Count)" }
     if ($controls.Count -eq 1) {
         Assert-Owned $controls[0]
@@ -354,14 +384,14 @@ function Find-DialogNativeControl([IntPtr]$Dialog,[bool]$FileName,[string]$Comma
         return $controls[0]
     }
 }
-function Choose-File([string]$Title,[string]$Path,[string]$Command) {
+function Choose-File([string]$Title,[string]$Path,[string]$Command,[string]$ExpectedSaveName='') {
     $dialog = Window $Title
     $hwnd = [IntPtr]$dialog.Current.NativeWindowHandle
     Assert-Owned $hwnd
     $field = Wait-Value {
         $uia = File-NameEdit $dialog
         if ($null -ne $uia) { return $uia }
-        Find-DialogNativeControl $hwnd $true ''
+        Find-DialogNativeControl $hwnd $true '' $ExpectedSaveName
     } "file-name field in $Title"
     if ($field -is [IntPtr]) {
         Set-NativeEditValue $field $Path
@@ -448,7 +478,7 @@ function Start-Edit($Browser,[string]$Mode,[string]$PayloadPath,[string]$Output,
         $title = if ($Mode -eq 'add') {'Select file to add'} else {'Select replacement file'}
         Choose-File $title $PayloadPath 'Open'
     }
-    Choose-File 'Save edited copy as a new WIM' $Output 'Save'
+    Choose-File 'Save edited copy as a new WIM' $Output 'Save' ([IO.Path]::GetFileNameWithoutExtension($Source) + '-edited')
     $confirm = Window "Confirm WIM file $Mode"
     $message = @($confirm.FindAll($desc,$all) | ForEach-Object { $_.Current.Name }) -join [Environment]::NewLine
     foreach ($expected in @($Source,$Output,$ImagePath,'index 1')) {
