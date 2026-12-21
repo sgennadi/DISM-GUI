@@ -1,0 +1,22 @@
+name: Independent manifest publisher provisioning (disposable test only)
+on:
+  push:
+    branches: ['release/independent-5.0.0-preparation']
+    paths:
+      - 'release-operations/Initialize-IndependentManifestPublisher.ps1'
+      - '.github/workflows/independent-manifest-publisher-provisioning.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test-publisher:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v5
+      - name: Verify disposable non-exportable RSA manifest publisher and public-only export
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./release-operations/Initialize-IndependentManifestPublisher.ps1 -SelfTest
+      # No artifact upload, publication, real signing secrets or production key.
