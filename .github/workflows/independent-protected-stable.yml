@@ -1,0 +1,108 @@
+name: Independent 5.0.0 - protected stable bundle
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: 'Type BUILD 5.0.0 MANIFEST ONLY after reviewing redistribution notices'
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: independent-production-signing
+  cancel-in-progress: false
+jobs:
+  sign:
+    if: github.repository == 'sgennadi/DISM-GUI' && github.ref == 'refs/heads/release/independent-5.0.0-preparation' && inputs.approval == 'BUILD 5.0.0 MANIFEST ONLY'
+    environment: independent-stable-signing
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CANDIDATE_COMMIT: 040551bd6a4b320bc8b1b7fc82d70a87effd2e75
+      RELEASE_VERSION: '5.0.0'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: operations
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 040551bd6a4b320bc8b1b7fc82d70a87effd2e75
+          path: candidate
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '11.0.x'
+      - name: Preflight independent publisher and reviewed notices
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPROVED_PIN: ${{ vars.INDEPENDENT_MANIFEST_SPKI_SHA256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $publisher = Get-Content -LiteralPath operations/release-operations/production-publisher-public.json -Raw | ConvertFrom-Json
+          if ($publisher.product -cne 'DISM-GUI-Independent' -or $publisher.manifestOnly -ne $true -or $publisher.publisherSpkiSha256 -cne $env:APPROVED_PIN -or $publisher.feedBase -cne 'https://sgennadi.github.io/DISM-GUI/independent/stable/') { throw 'Configured production publisher/feed mismatch.' }
+          $certBytes = [Convert]::FromBase64String($publisher.certificateDerBase64)
+          $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certBytes)
+          try {
+            $key = [Security.Cryptography.X509Certificates.RSACertificateExtensions]::GetRSAPublicKey($cert)
+            try {
+              if ($cert.HasPrivateKey -or $key.KeySize -ne 3072 -or [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($key.ExportSubjectPublicKeyInfo())) -cne $publisher.publisherSpkiSha256) { throw 'Independent publisher certificate mismatch.' }
+            } finally { $key.Dispose() }
+          } finally { $cert.Dispose() }
+          [IO.File]::WriteAllBytes((Join-Path $env:RUNNER_TEMP 'independent-trusted-publisher.cer'),$certBytes)
+          $approved = Join-Path (Get-Location) 'operations/release-operations/approved-notices'
+          if (-not (Test-Path -LiteralPath (Join-Path $approved 'Application-Notice.txt') -PathType Leaf)) { throw 'Owner-reviewed redistribution notices are missing. No production signature will be made.' }
+          $notice = Join-Path $env:RUNNER_TEMP 'independent-approved-notices'
+          New-Item -ItemType Directory -Path $notice | Out-Null
+          Copy-Item -LiteralPath (Join-Path $approved 'Application-Notice.txt') -Destination $notice
+          Copy-Item -LiteralPath (Join-Path $approved 'Redistribution-Review.txt') -Destination $notice
+          $env:NUGET_PACKAGES = Join-Path $env:RUNNER_TEMP 'independent-release-nuget'
+          "NUGET_PACKAGES=$env:NUGET_PACKAGES" >> $env:GITHUB_ENV
+          foreach ($rid in @('win-x86','win-x64','win-arm64')) {
+            dotnet restore candidate/independent/DismGui.Independent.vbproj -r $rid --self-contained true
+            if ($LASTEXITCODE -ne 0) { throw 'Runtime restore failed.' }
+            dotnet restore candidate/independent-launcher/IndependentLauncher.vbproj -r $rid --self-contained true
+            if ($LASTEXITCODE -ne 0) { throw 'Launcher runtime restore failed.' }
+            foreach ($package in @("microsoft.netcore.app.runtime.$rid","microsoft.windowsdesktop.app.runtime.$rid")) {
+              $root = Join-Path $env:NUGET_PACKAGES $package
+              $versions = @(Get-ChildItem -LiteralPath $root -Directory)
+              if ($versions.Count -ne 1) { throw "Expected exactly one restored runtime package version: $package" }
+              $files = @(Get-ChildItem -LiteralPath $versions[0].FullName -File -Recurse | Where-Object {$_.Name -match '^(LICENSE|THIRD[-_ ]PARTY[-_ ]NOTICES)(\.(TXT|MD))?$'})
+              if (-not ($files.Name -match '^LICENSE') -or -not ($files.Name -match '^THIRD')) { throw "Required runtime license or notices missing: $package" }
+              $n = 0
+              foreach ($file in $files) {
+                $n++
+                Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $notice "$package-$n-$($file.Name).txt")
+              }
+            }
+          }
+          ./candidate/independent-release/Get-IndependentReleaseReadiness.ps1 -Commit $env:CANDIDATE_COMMIT -RequireAutomatedTests | Out-Host
+      - name: Sign the exact candidate with approved production manifest identity
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          INDEPENDENT_MANIFEST_PFX: ${{ secrets.INDEPENDENT_MANIFEST_PFX }}
+          INDEPENDENT_MANIFEST_PASSWORD: ${{ secrets.INDEPENDENT_MANIFEST_PASSWORD }}
+          INDEPENDENT_MANIFEST_SPKI_SHA256: ${{ vars.INDEPENDENT_MANIFEST_SPKI_SHA256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $repo = (Resolve-Path candidate).Path
+          ./operations/release-operations/Invoke-CloudIndependentRelease.ps1 -Repository $repo -Commit $env:CANDIDATE_COMMIT -Version $env:RELEASE_VERSION -FeedBase 'https://sgennadi.github.io/DISM-GUI/independent/stable/' -ApplicationNoticesDirectory (Join-Path $env:RUNNER_TEMP 'independent-approved-notices') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'independent-signed-bundle') -ManifestOnlyAccepted
+      - name: Independently verify production bundle
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $result = ./candidate/independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory (Join-Path $env:RUNNER_TEMP 'independent-signed-bundle') -TrustedPublisherCertificate (Join-Path $env:RUNNER_TEMP 'independent-trusted-publisher.cer')
+          $publisher = Get-Content -LiteralPath operations/release-operations/production-publisher-public.json -Raw | ConvertFrom-Json
+          if ($result.Commit -cne $env:CANDIDATE_COMMIT -or $result.Version -cne $env:RELEASE_VERSION -or $result.PublisherSHA256 -cne $publisher.publisherSpkiSha256) { throw 'Production signed bundle identity mismatch.' }
+          $result | ConvertTo-Json -Depth 5 | Out-Host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: independent-5.0.0-protected-signed-bundle
+          path: ${{ runner.temp }}/independent-signed-bundle
+          if-no-files-found: error
+          retention-days: 14
+      # No Pages deployment or GitHub Release from the signing job.
