@@ -1,0 +1,18 @@
+name: Independent 5.0.0 - protected stable bundle
+on:
+  workflow_dispatch:
+    inputs:
+      approval:
+        description: 'Type BUILD 5.0.0 MANIFEST ONLY after reviewing redistribution notices'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  refuse-default:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo 'This default-branch stub only registers the manual workflow.'
+          echo 'Select the independent release-preparation branch for the protected signing workflow.'
+          exit 1
