@@ -4,6 +4,7 @@ on:
     branches: ['release/independent-5.0.0-preparation']
     paths:
       - 'release-operations/Initialize-IndependentManifestPublisher.ps1'
+      - 'release-operations/Invoke-CloudIndependentRelease.ps1'
       - '.github/workflows/independent-manifest-publisher-provisioning.yml'
   workflow_dispatch:
 permissions:
@@ -19,4 +20,9 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           ./release-operations/Initialize-IndependentManifestPublisher.ps1 -SelfTest
+      - name: Verify disposable PFX cloud import, pinned identity and exact key removal
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./release-operations/Invoke-CloudIndependentRelease.ps1 -SelfTest
       # No artifact upload, publication, real signing secrets or production key.
