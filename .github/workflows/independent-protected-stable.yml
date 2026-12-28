@@ -116,3 +116,185 @@ jobs:
           $notice = Join-Path $env:RUNNER_TEMP 'independent-check-notices'
           New-Item -ItemType Directory -Path $notice | Out-Null
           ./operations/release-operations/Get-IndependentRuntimeNotices.ps1 -CandidateDirectory 'candidate' -NoticeDirectory $notice
+  stage-publication:
+    if: github.repository == 'sgennadi/DISM-GUI' && github.ref == 'refs/heads/release/independent-5.0.0-preparation' && inputs.approval == 'PUBLISH 5.0.0 RUN 52249338607'
+    runs-on: windows-2025
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - name: Confirm exact successful protected signing run
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $run = gh api repos/sgennadi/DISM-GUI/actions/runs/52249338607 | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.event -cne 'workflow_dispatch' -or $run.head_branch -cne 'release/independent-5.0.0-preparation' -or $run.head_sha -cne 'a44d9d4acac2f590536c6ac54826cbe75b6fcd62' -or $run.path -cne '.github/workflows/independent-protected-stable.yml' -or $run.status -cne 'completed' -or $run.conclusion -cne 'success') { throw 'Protected signing run not verified.' }
+          $artifacts = gh api repos/sgennadi/DISM-GUI/actions/runs/52249338607/artifacts | ConvertFrom-Json
+          $selected = @($artifacts.artifacts | Where-Object {$_.name -ceq 'independent-5.0.0-protected-signed-bundle' -and -not $_.expired})
+          if ($LASTEXITCODE -ne 0 -or $selected.Count -ne 1) { throw 'Exact signed bundle artifact unavailable.' }
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          path: operations
+          persist-credentials: false
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 040551bd6a4b320bc8b1b7fc82d70a87effd2e75
+          path: candidate
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independent-5.0.0-protected-signed-bundle
+          run-id: 52249338607
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/signed-bundle
+      - name: Independently verify and stage immutable release bytes
+        shell: pwsh
+        run: |
+          ./operations/release-operations/Prepare-IndependentPublication.ps1 -BundleDirectory (Join-Path $env:RUNNER_TEMP 'signed-bundle') -CandidateDirectory candidate -PublisherMetadata operations/release-operations/production-publisher-public.json -OutputDirectory (Join-Path $env:RUNNER_TEMP 'independent-publication')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: independent-5.0.0-pages-site
+          path: ${{ runner.temp }}/independent-publication/site
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: independent-5.0.0-release-assets
+          path: ${{ runner.temp }}/independent-publication/assets
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  build-pages:
+    needs: stage-publication
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      pages: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independent-5.0.0-pages-site
+          path: site
+      - uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
+        with:
+          path: site
+  deploy-pages:
+    needs: build-pages
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Publish signed feed only
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+  publish-release:
+    needs: [stage-publication, deploy-pages]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independent-5.0.0-release-assets
+          path: assets
+      - name: Verify canonical public HTTPS feed before publishing downloads
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, json, time, urllib.request
+          from pathlib import Path
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, req, fp, code, msg, headers, newurl):
+                  raise ValueError("Redirect not permitted: " + req.full_url)
+          opener = urllib.request.build_opener(NoRedirect)
+          rows = [x for x in json.loads(Path("assets/bundle.json").read_text(encoding="utf-8-sig"))["files"] if x["path"].startswith("feed/")]
+          expected = {f"feed/{a}/{n}" for a in ("x86","x64","arm64") for n in ("release.json","release.sig",f"DISM-GUI-Independent-5.0.0-win-{a}.zip")}
+          if len(rows)!=9 or {x["path"] for x in rows}!=expected:
+              raise SystemExit("Unexpected feed inventory")
+          def verify(row):
+              url = "https://sgennadi.github.io/DISM-GUI/independent/stable/" + row["path"][5:]
+              req = urllib.request.Request(url,headers={"Accept-Encoding":"identity","User-Agent":"DISM-GUI-independent-release-verifier"})
+              with opener.open(req,timeout=120) as response:
+                  if response.status!=200 or response.geturl()!=url or response.headers.get("Content-Encoding","identity").lower()!="identity":
+                      raise ValueError("Unexpected HTTP response")
+                  if int(response.headers.get("Content-Length","-1"))!=row["bytes"]:
+                      raise ValueError("Unexpected HTTP Content-Length")
+                  digest = hashlib.sha256()
+                  count = 0
+                  while True:
+                      data=response.read(1024*1024)
+                      if not data: break
+                      count += len(data)
+                      if count>row["bytes"]: raise ValueError("HTTP response too large")
+                      digest.update(data)
+                  if count!=row["bytes"] or digest.hexdigest().upper()!=row["sha256"]:
+                      raise ValueError("HTTP signed digest mismatch")
+              print("Verified", row["path"], count)
+          for row in rows:
+              for attempt in range(10):
+                  try:
+                      verify(row)
+                      break
+                  except Exception as exc:
+                      if attempt==9: raise
+                      print("Waiting for Pages propagation:", row["path"], str(exc))
+                      time.sleep(15)
+          PY
+      - name: Create and verify non-latest independent GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo=sgennadi/DISM-GUI
+          tag=independent-v5.0.0
+          commit=040551bd6a4b320bc8b1b7fc82d70a87effd2e75
+          if gh release view "$tag" -R "$repo" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to replace assets."
+            exit 1
+          fi
+          cat > release-notes.md <<'EOF'
+          DISM GUI Independent 5.0.0 Stable, separate from legacy DISM GUI 4.3.27.
+
+          - Self-contained Windows x86, x64 and ARM64 setup ZIPs. Extract the full ZIP to a local NTFS folder and run Install.cmd once as your normal user.
+          - The installed launcher uses an embedded RSA-PSS publisher key to authenticate stable-channel manifests and package SHA-256 digests, with startup-health confirmation and rollback.
+          - No trusted Authenticode certificate: the initial launcher and application EXE are not Windows publisher-signed. Windows reputation or application-control policy may block them. Verify the official release archive SHA-256 before running; do not disable security controls.
+          - The application payload contains applicable wimlib source and license materials and .NET redistribution notices.
+          - The legacy release remains unchanged and retains its latest-release status.
+
+          Publisher SPKI SHA-256: 1D7AD28D01977C6A94382B464A4C1EB4BE830AF06749A7D9D320EB42FF173442
+
+          Stable update feed: https://sgennadi.github.io/DISM-GUI/independent/stable/
+          EOF
+          gh release create "$tag" assets/* -R "$repo" --target "$commit" --draft --latest=false --title 'DISM GUI Independent 5.0.0 Stable' --notes-file release-notes.md
+          test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')" = "commit $commit"
+          gh api "repos/$repo/releases" --paginate --jq ".[] | select(.tag_name == \"$tag\" and .draft == true)" > draft.json
+          python - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          release=json.loads(Path("draft.json").read_text())
+          assets={a["name"]:a for a in release["assets"]}
+          paths=list(Path("assets").iterdir())
+          if set(assets)!={p.name for p in paths}: raise SystemExit("GitHub release assets mismatch")
+          for p in paths:
+              h=hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda:f.read(1024*1024),b""): h.update(chunk)
+              if assets[p.name]["size"]!=p.stat().st_size or assets[p.name].get("digest")!="sha256:"+h.hexdigest():
+                  raise SystemExit("GitHub release asset digest mismatch: "+p.name)
+          print("All draft release asset hashes verified.")
+          PY
+          gh release edit "$tag" -R "$repo" --draft=false --latest=false
+          gh release view "$tag" -R "$repo" --json url,isDraft,isPrerelease,tagName
