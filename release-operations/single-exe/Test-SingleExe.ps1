@@ -46,7 +46,7 @@ function Start-And-Observe([string]$Label) {
         if ($null -eq $gui) { Start-Sleep -Milliseconds 750 }
     } until ($null -ne $gui -or [DateTime]::UtcNow -ge $deadline)
     if ($null -eq $gui) { throw 'No real GUI main window observed from the single executable.' }
-    Write-Host "PASS $Label: actual GUI window pid $($gui.Id), title '$($gui.MainWindowTitle)'."
+    Write-Host "PASS ${Label}: actual GUI window pid $($gui.Id), title '$($gui.MainWindowTitle)'."
     if (-not $gui.CloseMainWindow() -or -not $gui.WaitForExit(30000)) { throw 'GUI did not shut down normally.' }
     $launcherDeadline = [DateTime]::UtcNow.AddSeconds(45)
     do {
