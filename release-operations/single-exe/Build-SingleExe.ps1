@@ -38,7 +38,7 @@ try {
     $sdk = (& dotnet --version).Trim()
     if ($LASTEXITCODE -ne 0 -or $sdk -cne '11.0.101') { throw "Unexpected SDK for matched runtime notices: $sdk" }
     $env:NUGET_PACKAGES = Join-Path $work 'nuget'
-    dotnet publish $project -c Release -r "win-$Architecture" --self-contained true '-p:PublishSingleFile=true' '-p:PublishReadyToRun=false' '-p:Version=5.0.0' '-p:ContinuousIntegrationBuild=true' "-p:PayloadDirectory=$payload" -o $publish | Out-Host
+    dotnet publish $project -c Release -r "win-$Architecture" --self-contained true '-p:PublishSingleFile=true' '-p:EnableCompressionInSingleFile=true' '-p:PublishReadyToRun=false' '-p:Version=5.0.0' '-p:ContinuousIntegrationBuild=true' "-p:PayloadDirectory=$payload" -o $publish | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Single executable build failed.' }
     foreach ($family in @('microsoft.netcore.app.runtime','microsoft.windowsdesktop.app.runtime')) {
         $versions = @(Get-ChildItem -LiteralPath (Join-Path $env:NUGET_PACKAGES "$family.win-$Architecture") -Directory)
