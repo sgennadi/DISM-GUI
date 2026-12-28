@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net11.0-windows10.0.17763.0</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <RootNamespace></RootNamespace>
+    <OptionStrict>On</OptionStrict>
+    <StartupObject>IndependentSingleExe.Program</StartupObject>
+    <AssemblyName>DISM GUI Independent</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon Condition="Exists('../../independent/app.ico')">../../independent/app.ico</ApplicationIcon>
+    <Version>5.0.0</Version>
+    <AssemblyTitle>DISM GUI Independent</AssemblyTitle>
+    <Description>Single-executable distribution of DISM GUI Independent 5.0.0 Stable</Description>
+    <Copyright>DISM GUI Independent project</Copyright>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../independent/IndependentUpdateAccess.vb" Link="IndependentUpdateAccess.vb" />
+    <Compile Include="../../independent/IndependentUpdateArchive.vb" Link="IndependentUpdateArchive.vb" />
+    <Compile Include="../../independent/IndependentUpdateBootstrap.vb" Link="IndependentUpdateBootstrap.vb" />
+    <Compile Include="../../independent/IndependentUpdateHealth.vb" Link="IndependentUpdateHealth.vb" />
+    <Compile Include="../../independent/IndependentUpdateManifest.vb" Link="IndependentUpdateManifest.vb" />
+    <Compile Include="../../independent/IndependentUpdatePe.vb" Link="IndependentUpdatePe.vb" />
+    <Compile Include="../../independent/IndependentUpdateProof.vb" Link="IndependentUpdateProof.vb" />
+    <Compile Include="../../independent/IndependentUpdateSlots.vb" Link="IndependentUpdateSlots.vb" />
+    <Compile Include="../../independent/IndependentUpdateState.vb" Link="IndependentUpdateState.vb" />
+    <Compile Include="../../independent/IndependentReleaseStorage.vb" Link="IndependentReleaseStorage.vb" />
+    <Compile Include="../../independent/IndependentGuiLaunch.vb" Link="IndependentGuiLaunch.vb" />
+    <Compile Include="../../independent/IndependentUpdateFeed.vb" Link="IndependentUpdateFeed.vb" />
+    <EmbeddedResource Include="$(PayloadDirectory)/publisher.spki" LogicalName="Payload.publisher.spki" />
+    <EmbeddedResource Include="$(PayloadDirectory)/bundle.json" LogicalName="Payload.bundle.json" />
+    <EmbeddedResource Include="$(PayloadDirectory)/bundle.sig" LogicalName="Payload.bundle.sig" />
+    <EmbeddedResource Include="$(PayloadDirectory)/release.json" LogicalName="Payload.release.json" />
+    <EmbeddedResource Include="$(PayloadDirectory)/release.sig" LogicalName="Payload.release.sig" />
+    <EmbeddedResource Include="$(PayloadDirectory)/launcher.exe" LogicalName="Payload.launcher.exe" />
+    <EmbeddedResource Include="$(PayloadDirectory)/package.zip" LogicalName="Payload.package.zip" />
+  </ItemGroup>
+  <Target Name="RequireSingleExePayload" BeforeTargets="PrepareForBuild">
+    <Error Condition="'$(PayloadDirectory)' == '' Or !Exists('$(PayloadDirectory)/bundle.sig') Or !Exists('$(PayloadDirectory)/package.zip')" Text="Verified production payload is required." />
+  </Target>
+</Project>
