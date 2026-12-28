@@ -278,8 +278,11 @@ jobs:
 
           Stable update feed: https://sgennadi.github.io/DISM-GUI/independent/stable/
           EOF
-          gh release create "$tag" assets/* -R "$repo" --target "$commit" --draft --latest=false --title 'DISM GUI Independent 5.0.0 Stable' --notes-file release-notes.md
+          if ! gh api "repos/$repo/git/ref/tags/$tag" >/dev/null 2>&1; then
+            gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$commit" >/dev/null
+          fi
           test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')" = "commit $commit"
+          gh release create "$tag" assets/* -R "$repo" --verify-tag --draft --latest=false --title 'DISM GUI Independent 5.0.0 Stable' --notes-file release-notes.md
           gh api "repos/$repo/releases" --paginate --jq ".[] | select(.tag_name == \"$tag\" and .draft == true)" > draft.json
           python - <<'PY'
           import hashlib,json
