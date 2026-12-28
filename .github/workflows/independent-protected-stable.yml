@@ -70,42 +70,7 @@ jobs:
               $root = Join-Path $env:NUGET_PACKAGES $package
               $versions = @(Get-ChildItem -LiteralPath $root -Directory)
               if ($versions.Count -ne 1) { throw "Expected exactly one restored runtime package version: $package" }
-              $files = @(Get-ChildItem -LiteralPath $versions[0].FullName -File -Recurse | Where-Object {$_.Name -match '^(LICENSE|THIRD[-_ ]*PARTY[-_ ]*NOTICES)(\.(TXT|MD))?
-              $n = 0
-              foreach ($file in $files) {
-                $n++
-                Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $notice "$package-$n-$($file.Name).txt")
-              }
-            }
-          }
-          ./candidate/independent-release/Get-IndependentReleaseReadiness.ps1 -Commit $env:CANDIDATE_COMMIT -RequireAutomatedTests | Out-Host
-      - name: Sign the exact candidate with approved production manifest identity
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          INDEPENDENT_MANIFEST_PFX: ${{ secrets.INDEPENDENT_MANIFEST_PFX }}
-          INDEPENDENT_MANIFEST_PASSWORD: ${{ secrets.INDEPENDENT_MANIFEST_PASSWORD }}
-          INDEPENDENT_MANIFEST_SPKI_SHA256: ${{ vars.INDEPENDENT_MANIFEST_SPKI_SHA256 }}
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $repo = (Resolve-Path candidate).Path
-          ./operations/release-operations/Invoke-CloudIndependentRelease.ps1 -Repository $repo -Commit $env:CANDIDATE_COMMIT -Version $env:RELEASE_VERSION -FeedBase 'https://sgennadi.github.io/DISM-GUI/independent/stable/' -ApplicationNoticesDirectory (Join-Path $env:RUNNER_TEMP 'independent-approved-notices') -OutputDirectory (Join-Path $env:RUNNER_TEMP 'independent-signed-bundle') -ManifestOnlyAccepted
-      - name: Independently verify production bundle
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $result = ./candidate/independent-release/Confirm-IndependentReleaseBundle.ps1 -BundleDirectory (Join-Path $env:RUNNER_TEMP 'independent-signed-bundle') -TrustedPublisherCertificate (Join-Path $env:RUNNER_TEMP 'independent-trusted-publisher.cer')
-          $publisher = Get-Content -LiteralPath operations/release-operations/production-publisher-public.json -Raw | ConvertFrom-Json
-          if ($result.Commit -cne $env:CANDIDATE_COMMIT -or $result.Version -cne $env:RELEASE_VERSION -or $result.PublisherSHA256 -cne $publisher.publisherSpkiSha256) { throw 'Production signed bundle identity mismatch.' }
-          $result | ConvertTo-Json -Depth 5 | Out-Host
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: independent-5.0.0-protected-signed-bundle
-          path: ${{ runner.temp }}/independent-signed-bundle
-          if-no-files-found: error
-          retention-days: 14
-      # No Pages deployment or GitHub Release from the signing job.
-})
+              $files = @(Get-ChildItem -LiteralPath $versions[0].FullName -File -Recurse | Where-Object {$_.Name -match '^(LICENSE|THIRD[-_ ]*PARTY[-_ ]*NOTICES)(\.(TXT|MD))?$'})
               Write-Host "Runtime package $package $($versions[0].Name): $($files.Name -join ', ')"
               if (-not ($files.Name -match '^LICENSE') -or -not ($files.Name -match '^THIRD')) {
                 Get-ChildItem -LiteralPath $versions[0].FullName -File -Recurse | Where-Object {$_.Name -match 'licen[cs]e|notice|copyright'} | ForEach-Object { Write-Host "Potential notice: $($_.Name)" }
