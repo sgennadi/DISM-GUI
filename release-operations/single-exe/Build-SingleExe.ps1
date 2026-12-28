@@ -37,8 +37,13 @@ try {
     $publish = Join-Path $work 'publish'
     $sdk = (& dotnet --version).Trim()
     if ($LASTEXITCODE -ne 0 -or $sdk -cne '11.0.101') { throw "Unexpected SDK for matched runtime notices: $sdk" }
-    dotnet publish $project -c Release -r "win-$Architecture" --self-contained true '-p:PublishSingleFile=true' '-p:PublishReadyToRun=false' '-p:RuntimeFrameworkVersion=11.0.1' '-p:Version=5.0.0' '-p:ContinuousIntegrationBuild=true' "-p:PayloadDirectory=$payload" -o $publish | Out-Host
+    $env:NUGET_PACKAGES = Join-Path $work 'nuget'
+    dotnet publish $project -c Release -r "win-$Architecture" --self-contained true '-p:PublishSingleFile=true' '-p:PublishReadyToRun=false' '-p:Version=5.0.0' '-p:ContinuousIntegrationBuild=true' "-p:PayloadDirectory=$payload" -o $publish | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Single executable build failed.' }
+    foreach ($family in @('microsoft.netcore.app.runtime','microsoft.windowsdesktop.app.runtime')) {
+        $versions = @(Get-ChildItem -LiteralPath (Join-Path $env:NUGET_PACKAGES "$family.win-$Architecture") -Directory)
+        if ($versions.Count -ne 1 -or $versions[0].Name -cne '11.0.1') { throw "Runtime pack does not match the reviewed notices: $family" }
+    }
     $exe = Join-Path $output "DISM-GUI-Independent-$version-win-$Architecture.exe"
     Copy-Item -LiteralPath (Join-Path $publish 'DISM GUI Independent.exe') -Destination $exe
     $file = Get-Item -LiteralPath $exe
