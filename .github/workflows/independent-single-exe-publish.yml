@@ -1,0 +1,185 @@
+name: Publish verified 5.0.0 single executable downloads
+on:
+  push:
+    branches:
+      - release/independent-5.0.0-single-exe
+    paths:
+      - .github/workflows/independent-single-exe-publish.yml
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: independent-5.0.0-single-exe-publication
+  cancel-in-progress: false
+jobs:
+  verify-downloads:
+    if: github.repository == 'sgennadi/DISM-GUI' && github.ref == 'refs/heads/release/independent-5.0.0-single-exe'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Require exact successful compressed acceptance run on all architectures
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=sgennadi/DISM-GUI
+          run=52252264433
+          commit=349d66f693cd657318915c7793836dee7cbe2cdd
+          for i in $(seq 1 90); do
+            gh api "repos/$repo/actions/runs/$run" > acceptance.json
+            jq -e --arg commit "$commit" '.head_sha == $commit and .head_branch == "release/independent-5.0.0-single-exe" and .event == "push" and .path == ".github/workflows/independent-single-exe-test.yml"' acceptance.json >/dev/null
+            if jq -e '.status == "completed"' acceptance.json >/dev/null; then break; fi
+            echo "Waiting for exact acceptance run $run"
+            sleep 15
+          done
+          jq -e '.status == "completed" and .conclusion == "success"' acceptance.json >/dev/null
+          gh api "repos/$repo/actions/runs/$run/jobs" > jobs.json
+          python - <<'PY'
+          import json
+          data=json.load(open("jobs.json"))["jobs"]
+          expected={"one-exe (x86, windows-2025)","one-exe (x64, windows-2025)","one-exe (arm64, windows-11-arm)"}
+          relevant=[j for j in data if j["name"] in expected]
+          assert len(relevant)==3 and {j["name"] for j in relevant}==expected
+          for job in relevant:
+              assert job["conclusion"]=="success"
+              steps={s["name"]:s["conclusion"] for s in job["steps"]}
+              for name in ["Build one executable with exact production-signed package","Reject a changed embedded signature before installation","Test real first and repeated launch with no external files"]:
+                  assert steps.get(name)=="success", (job["name"],name)
+          print("All three exact architecture builds, tamper checks and real GUI acceptance tests passed.")
+          PY
+          gh api "repos/$repo/actions/runs/$run/artifacts" > artifacts.json
+          jq -e '[.artifacts[] | select(.expired == false) | .name] | sort == ["independent-5.0.0-single-exe-arm64","independent-5.0.0-single-exe-x64","independent-5.0.0-single-exe-x86"]' artifacts.json >/dev/null
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independent-5.0.0-single-exe-x86
+          run-id: 52252264433
+          github-token: ${{ github.token }}
+          path: staged/x86
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independent-5.0.0-single-exe-x64
+          run-id: 52252264433
+          github-token: ${{ github.token }}
+          path: staged/x64
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independent-5.0.0-single-exe-arm64
+          run-id: 52252264433
+          github-token: ${{ github.token }}
+          path: staged/arm64
+      - name: Verify exact executable hashes and native machine types
+        shell: bash
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import hashlib, re, shutil, struct
+          dest=Path("release-assets")
+          dest.mkdir()
+          sums=[]
+          for arch,machine in [("x86",0x14c),("x64",0x8664),("arm64",0xaa64)]:
+              folder=Path("staged")/arch
+              name=f"DISM-GUI-Independent-5.0.0-win-{arch}.exe"
+              checksum=f"SHA256-{arch}.txt"
+              assert {p.name for p in folder.iterdir()}=={name,checksum}
+              source=folder/name
+              match=re.fullmatch(r"([A-F0-9]{64})  "+re.escape(name)+r"\s*", (folder/checksum).read_text())
+              assert match and 1000000<source.stat().st_size<500000000
+              h=hashlib.sha256()
+              with source.open("rb") as f:
+                  assert f.read(2)==b"MZ"
+                  f.seek(0x3c)
+                  offset=struct.unpack("<I",f.read(4))[0]
+                  f.seek(offset)
+                  assert f.read(4)==b"PE\0\0" and struct.unpack("<H",f.read(2))[0]==machine
+                  f.seek(0)
+                  for block in iter(lambda:f.read(1024*1024),b""): h.update(block)
+              digest=h.hexdigest()
+              assert digest.upper()==match.group(1)
+              sums.append(f"{digest}  {name}\n")
+              shutil.copyfile(source,dest/name)
+              print(name,source.stat().st_size,digest)
+          (dest/"SHA256SUMS-single-exe.txt").write_text("".join(sums),encoding="ascii")
+          PY
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: independently-verified-single-exe-release-assets
+          path: release-assets
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+  publish-downloads:
+    needs: verify-downloads
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: independently-verified-single-exe-release-assets
+          path: release-assets
+      - name: Add only independently tested single executables to existing stable release
+        shell: bash
+        run: |
+          set -euo pipefail
+          repo=sgennadi/DISM-GUI
+          tag=independent-v5.0.0
+          commit=040551bd6a4b320bc8b1b7fc82d70a87effd2e75
+          test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')" = "commit $commit"
+          gh api "repos/$repo/releases/tags/$tag" > existing-release.json
+          jq -e '.draft == false and .prerelease == false and .tag_name == "independent-v5.0.0" and (.immutable // false) == false' existing-release.json >/dev/null
+          cd release-assets
+          sha256sum --check SHA256SUMS-single-exe.txt
+          cd ..
+          python - <<'PY'
+          from pathlib import Path
+          import json
+          r=json.loads(Path("existing-release.json").read_text())
+          present={a["name"] for a in r["assets"]}
+          new={p.name for p in Path("release-assets").iterdir()}
+          assert len(new)==4 and not (present & new), "Never replace existing release assets"
+          PY
+          gh release upload "$tag" release-assets/* -R "$repo"
+          gh api "repos/$repo/releases/tags/$tag" > updated-release.json
+          python - <<'PY'
+          import json,hashlib
+          from pathlib import Path
+          old=json.loads(Path("existing-release.json").read_text())
+          new=json.loads(Path("updated-release.json").read_text())
+          old_assets={a["name"]:a for a in old["assets"]}
+          assets={a["name"]:a for a in new["assets"]}
+          files=list(Path("release-assets").iterdir())
+          assert set(assets)==set(old_assets)|{p.name for p in files}
+          for name,a in old_assets.items():
+              assert assets[name]["id"]==a["id"] and assets[name]["size"]==a["size"] and assets[name].get("digest")==a.get("digest")
+          for p in files:
+              h=hashlib.sha256()
+              with p.open("rb") as f:
+                  for chunk in iter(lambda:f.read(1024*1024),b""):h.update(chunk)
+              assert assets[p.name]["size"]==p.stat().st_size and assets[p.name].get("digest")=="sha256:"+h.hexdigest()
+              print("Verified published asset",p.name,p.stat().st_size,h.hexdigest())
+          prefix="""## Recommended: single EXE (no ZIP, CMD, BAT or PowerShell)
+          
+          Download the one executable for your Windows architecture and double-click it:
+          
+          - [Windows x64](https://github.com/sgennadi/DISM-GUI/releases/download/independent-v5.0.0/DISM-GUI-Independent-5.0.0-win-x64.exe)
+          - [Windows ARM64](https://github.com/sgennadi/DISM-GUI/releases/download/independent-v5.0.0/DISM-GUI-Independent-5.0.0-win-arm64.exe)
+          - [Windows x86](https://github.com/sgennadi/DISM-GUI/releases/download/independent-v5.0.0/DISM-GUI-Independent-5.0.0-win-x86.exe)
+          
+          The single EXE verifies the original production-signed application and launcher, provisions the protected per-user update state automatically on first use, and opens the existing installation on subsequent starts. The application version and stable update feed are unchanged. The original ZIP downloads remain available as a compatibility option.
+          
+          EXE SHA-256: [SHA256SUMS-single-exe.txt](https://github.com/sgennadi/DISM-GUI/releases/download/independent-v5.0.0/SHA256SUMS-single-exe.txt).
+          Single-EXE packaging source: https://github.com/sgennadi/DISM-GUI/tree/349d66f693cd657318915c7793836dee7cbe2cdd/release-operations/single-exe.
+          No trusted Authenticode certificate is present. Verify the official EXE digest; Windows may display a reputation warning. Original .NET and wimlib notices/source materials remain inside the embedded signed package.
+          
+          ---
+          
+          """
+          Path("notes.md").write_text(prefix+(old.get("body") or ""),encoding="utf-8")
+          PY
+          gh release edit "$tag" -R "$repo" --notes-file notes.md --latest=false
+          gh release view "$tag" -R "$repo" --json url,isDraft,isPrerelease,tagName
