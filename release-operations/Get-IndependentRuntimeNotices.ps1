@@ -72,10 +72,38 @@ foreach ($rid in @('win-x86','win-x64','win-arm64')) {
             }
             if ($matched -lt 10) { throw 'Insufficient matching Desktop runtime binaries.' }
             $archiveNotices = @(Get-ChildItem -LiteralPath $expanded -Recurse -File | Where-Object {$_.Name -match $noticePattern})
-            if (-not ($archiveNotices.Name -match '^LICENSE') -or -not ($archiveNotices.Name -match '^THIRD')) { throw "Official Desktop distribution lacks required notice files: $version $rid" }
-            Copy-Notices $archiveNotices "$package-$version-official-distribution"
-            [IO.File]::WriteAllText((Join-Path $notice "$package-$version-notice-provenance.txt"),"Official Microsoft version-matched Windows Desktop runtime distribution"+[Environment]::NewLine+"Source: $uri"+[Environment]::NewLine+"SHA512: $actual"+[Environment]::NewLine+"Matching NuGet package DLLs: $matched"+[Environment]::NewLine)
-            Write-Host "Official Desktop runtime $version $rid SHA512 verified; $matched matching DLLs; notices: $($archiveNotices.Name -join ', ')"
+            $archiveNames = @($archiveNotices | ForEach-Object Name)
+            Write-Host "Official Desktop archive notice candidates: $($archiveNames -join ', ')"
+            if ($archiveNames -match '^LICENSE' -and $archiveNames -match '^THIRD') {
+                Copy-Notices $archiveNotices "$package-$version-official-distribution"
+                $noticeSource = "Official Windows Desktop runtime archive"
+            } else {
+                # Some Windows Desktop binary archives do not carry their own
+                # top-level notices. The corresponding official SDK contains
+                # the combined .NET product notices and the WindowsDesktop SDK
+                # notices. Require the exact SDK/runtime release relationship.
+                $sdkVersion = (& dotnet --version).Trim()
+                if ($LASTEXITCODE -ne 0 -or $sdkVersion -cnotmatch '\A11\.0\.[0-9]+\z') { throw 'Cannot identify the exact installed SDK.' }
+                $sdkRelease = @($metadata.releases | Where-Object {
+                    $_.PSObject.Properties['windowsdesktop'] -and $_.windowsdesktop.version -ceq $version -and
+                    $_.PSObject.Properties['sdks'] -and @($_.sdks | Where-Object {$_.version -ceq $sdkVersion}).Count -eq 1
+                })
+                if ($sdkRelease.Count -ne 1) { throw "Installed SDK $sdkVersion is not in the same official release as Desktop $version." }
+                $dotnetExe = (Get-Command dotnet -CommandType Application).Source
+                $dotnetRoot = Split-Path -Parent $dotnetExe
+                $sdkRoot = Join-Path $dotnetRoot "sdk/$sdkVersion"
+                $combined = @(Get-ChildItem -LiteralPath $dotnetRoot -File | Where-Object {$_.Name -match $noticePattern})
+                $desktopSdk = @(Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'Sdks/Microsoft.NET.Sdk.WindowsDesktop') -File | Where-Object {$_.Name -match $noticePattern})
+                $combinedNames = @($combined | ForEach-Object Name)
+                $desktopNames = @($desktopSdk | ForEach-Object Name)
+                Write-Host "SDK $sdkVersion product notices: $($combinedNames -join ', '); Desktop SDK notices: $($desktopNames -join ', ')"
+                if (-not ($combinedNames -match '^LICENSE') -or -not ($combinedNames -match '^THIRD') -or -not ($desktopNames -match '^LICENSE') -or -not ($desktopNames -match '^THIRD')) { throw 'Exact-release official SDK lacks required product/WindowsDesktop notices.' }
+                Copy-Notices $combined "$package-$version-sdk-$sdkVersion-product"
+                Copy-Notices $desktopSdk "$package-$version-sdk-$sdkVersion-windowsdesktop"
+                $noticeSource = "Official version-matched SDK $sdkVersion product and WindowsDesktop SDK notices"
+            }
+            [IO.File]::WriteAllText((Join-Path $notice "$package-$version-notice-provenance.txt"),"Official Microsoft version-matched Windows Desktop runtime distribution"+[Environment]::NewLine+"Source: $uri"+[Environment]::NewLine+"SHA512: $actual"+[Environment]::NewLine+"Matching NuGet package DLLs: $matched"+[Environment]::NewLine+"Notice source: $noticeSource"+[Environment]::NewLine)
+            Write-Host "Official Desktop runtime $version $rid SHA512 verified; $matched matching DLLs; notices: $noticeSource"
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force
         }
