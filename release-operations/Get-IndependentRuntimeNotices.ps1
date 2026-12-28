@@ -14,8 +14,11 @@ function Copy-Notices([IO.FileInfo[]]$Files, [string]$Prefix) {
     $i = 0
     foreach ($file in $Files) {
         $i++
-        if ($file.Length -lt 1 -or $file.Length -gt 16777216) { throw "Invalid notice length: $Prefix $($file.Name)" }
-        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $notice "$Prefix-$i-$($file.Name).txt")
+        if ($file.Length -lt 1 -or $file.Length -gt 10485760) { throw "Invalid notice length: $Prefix $($file.Name)" }
+        $kind = if ($file.Name -match '^LICENSE') {'LICENSE'} else {'THIRD-PARTY-NOTICES'}
+        $name = "$Prefix-$i-$kind.txt"
+        if ($name -cnotmatch '\A[A-Za-z0-9_-][A-Za-z0-9_. -]{0,99}\.(?:txt|md|json|spdx)\z') { throw "Notice filename outside release policy: $name" }
+        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $notice $name)
     }
 }
 foreach ($rid in @('win-x86','win-x64','win-arm64')) {
@@ -28,11 +31,13 @@ foreach ($rid in @('win-x86','win-x64','win-arm64')) {
         $versions = @(Get-ChildItem -LiteralPath $root -Directory)
         if ($versions.Count -ne 1) { throw "Expected exactly one restored runtime package version: $package" }
         $version = $versions[0].Name
+        $family = if ($package -clike 'microsoft.netcore.app.runtime.*') {'netcore'} else {'desktop'}
+        $prefix = "$family-$rid-$version"
         if ($version -cnotmatch '\A11\.0\.[0-9]+\z') { throw "Unexpected stable runtime version: $version" }
         $files = @(Get-ChildItem -LiteralPath $versions[0].FullName -File -Recurse | Where-Object {$_.Name -match $noticePattern})
         Write-Host "Runtime package $package $version notices: $($files.Name -join ', ')"
         if (-not ($files.Name -match '^LICENSE')) { throw "Required runtime license missing: $package" }
-        Copy-Notices $files "$package-$version"
+        Copy-Notices $files "$prefix"
         if ($files.Name -match '^THIRD') { continue }
         if ($package -cnotlike 'microsoft.windowsdesktop.app.runtime.*') { throw "Required runtime third-party notices missing: $package" }
         # The official version-matched binary distribution is the authoritative
@@ -75,7 +80,7 @@ foreach ($rid in @('win-x86','win-x64','win-arm64')) {
             $archiveNames = @($archiveNotices | ForEach-Object Name)
             Write-Host "Official Desktop archive notice candidates: $($archiveNames -join ', ')"
             if ($archiveNames -match '^LICENSE' -and $archiveNames -match '^THIRD') {
-                Copy-Notices $archiveNotices "$package-$version-official-distribution"
+                Copy-Notices $archiveNotices "$prefix-official-distribution"
                 $noticeSource = "Official Windows Desktop runtime archive"
             } else {
                 # Some Windows Desktop binary archives do not carry their own
@@ -98,14 +103,22 @@ foreach ($rid in @('win-x86','win-x64','win-arm64')) {
                 $desktopNames = @($desktopSdk | ForEach-Object Name)
                 Write-Host "SDK $sdkVersion product notices: $($combinedNames -join ', '); Desktop SDK notices: $($desktopNames -join ', ')"
                 if (-not ($combinedNames -match '^LICENSE') -or -not ($combinedNames -match '^THIRD') -or -not ($desktopNames -match '^LICENSE') -or -not ($desktopNames -match '^THIRD')) { throw 'Exact-release official SDK lacks required product/WindowsDesktop notices.' }
-                Copy-Notices $combined "$package-$version-sdk-$sdkVersion-product"
-                Copy-Notices $desktopSdk "$package-$version-sdk-$sdkVersion-windowsdesktop"
+                Copy-Notices $combined "$prefix-sdk-$sdkVersion-product"
+                Copy-Notices $desktopSdk "$prefix-sdk-$sdkVersion-windowsdesktop"
                 $noticeSource = "Official version-matched SDK $sdkVersion product and WindowsDesktop SDK notices"
             }
-            [IO.File]::WriteAllText((Join-Path $notice "$package-$version-notice-provenance.txt"),"Official Microsoft version-matched Windows Desktop runtime distribution"+[Environment]::NewLine+"Source: $uri"+[Environment]::NewLine+"SHA512: $actual"+[Environment]::NewLine+"Matching NuGet package DLLs: $matched"+[Environment]::NewLine+"Notice source: $noticeSource"+[Environment]::NewLine)
+            [IO.File]::WriteAllText((Join-Path $notice "$prefix-notice-provenance.txt"),"Official Microsoft version-matched Windows Desktop runtime distribution"+[Environment]::NewLine+"Source: $uri"+[Environment]::NewLine+"SHA512: $actual"+[Environment]::NewLine+"Matching NuGet package DLLs: $matched"+[Environment]::NewLine+"Notice source: $noticeSource"+[Environment]::NewLine)
             Write-Host "Official Desktop runtime $version $rid SHA512 verified; $matched matching DLLs; notices: $noticeSource"
         } finally {
             Remove-Item -LiteralPath $work -Recurse -Force
         }
     }
 }
+
+# Mirror the candidate's notice input policy before any protected key import.
+$noticeEntries = @(Get-ChildItem -LiteralPath $notice -Force)
+if ($noticeEntries.Count -lt 1 -or $noticeEntries.Count -gt 128) { throw 'Notice count outside candidate release policy.' }
+foreach ($entry in $noticeEntries) {
+    if ($entry -isnot [IO.FileInfo] -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $entry.Name -cnotmatch '\A[A-Za-z0-9_-][A-Za-z0-9_. -]{0,99}\.(?:txt|md|json|spdx)\z' -or $entry.Length -lt 1 -or $entry.Length -gt 10485760) { throw "Notice outside candidate release policy: $($entry.Name)" }
+}
+Write-Host "All $($noticeEntries.Count) notice files satisfy candidate release input policy."
